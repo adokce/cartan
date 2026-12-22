@@ -1,0 +1,267 @@
+/// The page, as HTML built in Blood. `data-a` names the action a click performs and `data-s` the
+/// lever a slider moves.
+namespace cartan
+
+priv fn icon(path: str) -> str {
+    "<svg viewBox='0 0 20 20' aria-hidden='true'><path d='$path'/></svg>"
+}
+
+pub fn level_icon(level: u64) -> str {
+    icon(["m4.5 10.5 3.500 3.500 7.500-8", "M10 3.500 17.500 16.500h-15zM10 8.500v3.500M10 14.200v.1", "m5.500 5.500 9 9M14.500 5.500l-9 9"][level])
+}
+
+pub const SLIDERS: u64 = 8
+const SLIDER_NAMES: [str; 8] = ["Height", "Inseam", "Seat slide", "Seat height", "Backrest", "Wheel reach", "Wheel height", "Head restraint"]
+const SLIDER_LESS: [str; 8] = ["Shorter", "Shorter legs", "Seat back", "Seat down", "More upright", "Wheel in", "Wheel down", "Restraint down"]
+const SLIDER_MORE: [str; 8] = ["Taller", "Longer legs", "Seat forward", "Seat up", "Recline", "Wheel out", "Wheel up", "Restraint up"]
+
+priv fn slider(i: u64) -> str {
+    let name = SLIDER_NAMES[i].clone()
+    let less = SLIDER_LESS[i].clone()
+    let more = SLIDER_MORE[i].clone()
+    let minus = icon("M5 10h10")
+    let plus = icon("M5 10h10M10 5v10")
+    "<div class='slider'><label for='s$i'>$name</label><output id='o$i' for='s$i'></output><button type='button' class='step' id='l$i' data-a='less$i' aria-label='$less'>$minus</button><input type='range' id='s$i' data-s='$i' step='any'><button type='button' class='step' id='m$i' data-a='more$i' aria-label='$more'>$plus</button></div>"
+}
+
+priv fn choice(action: str, text: str) -> str {
+    "<button type='button' data-a='$action' id='$action' aria-pressed='false'>$text</button>"
+}
+
+/// 0 to 100 over 240 degrees, like the instruments this borrows from.
+priv fn dial() -> str {
+    let marks = ""
+    for i in 0..41 {
+        let a = rad(-210.0 + i.to_f64() * 6.0)
+        let long = i % 4 == 0
+        let r = if long { 78.0 } else { 84.0 }
+        let c = std.f64.cos(a)
+        let s = std.f64.sin(a)
+        let class_ = if i >= 34 { "hi" } else if long { "big" } else { "tick" }
+        marks.push("<line class='$class_' x1='")
+        for (v, tail) in [(100.0 + c * r, "' y1='"), (100.0 + s * r, "' x2='"), (100.0 + c * 91.0, "' y2='"), (100.0 + s * 91.0, "'/>")] {
+            std.text.push_f64(mut marks, v, 1)
+            marks.push(tail)
+        }
+        if i % 8 == 0 {
+            marks.push("<text x='")
+            std.text.push_f64(mut marks, 100.0 + c * 64.0, 1)
+            marks.push("' y='")
+            std.text.push_f64(mut marks, 105.0 + s * 64.0, 1)
+            let n = i * 5 / 2
+            marks.push("'>$n</text>")
+        }
+    }
+    "<svg class='dial' viewBox='0 0 200 172' aria-hidden='true'><circle class='face' cx='100' cy='100' r='97'/>$marks<g id='needle'><path d='M97.500 112 99.200 22h1.600L102.500 112z'/></g><circle class='cap' cx='100' cy='100' r='13'/></svg>"
+}
+
+pub fn shell() -> str {
+    let gauge = dial()
+    let you = ""
+    for i in 0..2 { you.push(slider(i)) }
+    let levers = ""
+    for i in 2..SLIDERS { levers.push(slider(i)) }
+    let prev = icon("m12 4-6 6 6 6")
+    let next = icon("m8 4 6 6-6 6")
+    let close = icon("m5 5 10 10M15 5 5 15")
+    let build = "${choice("build0", "Slim")}${choice("build1", "Average")}${choice("build2", "Broad")}"
+    let feet = "${choice("foot0", "Cruising")}${choice("foot1", "Braking")}${choice("foot2", "Clutch down")}"
+    let views = "${choice("view0", "Side")}${choice("view1", "Corner")}${choice("view2", "Above")}${choice("view3", "Driver’s eyes")}${choice("body", "Body")}${choice("focus", "Focus")}"
+    let send = icon("M10 12V2m-4 4 4-4 4 4M4 9H3v8h14V9h-1")
+    let play = icon("M5 3 16 10 5 17Z")
+    let duel = icon("M3 4h4v12H3zM13 4h4v12h-4z")
+    let units = "${choice("unit0", "cm")}${choice("unit1", "in")}"
+    let tabs = "${choice("tab0", "You")}${choice("tab1", "Seat")}${choice("tab2", "Checks")}"
+    let tags = ""
+    for i in 0..CHECKS { tags.push("<output class='tag' id='t$i' hidden></output>") }
+    """
+    <canvas id='view' tabindex='0' role='img' aria-label='3D view of the driver in the car. Arrow keys turn it, plus and minus zoom. Everything you can drag also has a slider.'></canvas>
+    <div id='tags'>$tags</div>
+    <div class='tip' id='tip' hidden></div>
+    <header>
+      <div class='pick'>
+        <button type='button' class='turn' data-a='prev' aria-label='Previous car'>$prev</button>
+        <button type='button' class='turn' data-a='next' aria-label='Next car'>$next</button>
+        <h1 id='title'></h1><output class='mini' id='mini' aria-hidden='true'></output>
+      </div>
+      <nav aria-label='More'>
+        <button type='button' class='share' data-a='share'>$send Share</button>
+        <button type='button' data-a='duel'>$duel Duel</button>
+        <a class='github' href='https://github.com/adokce/cartan' target='_blank' rel='noopener' title='Blood source code'><svg viewBox='0 0 16 16' aria-hidden='true'><path d='M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8'/></svg> GitHub</a>
+        <button type='button' id='play' data-a='tour' disabled>$play Showcase</button>
+        <button type='button' data-a='sheet0'>Compare</button>
+        <button type='button' data-a='sheet1'>Measurements</button>
+        <button type='button' data-a='sheet2'>How it works</button>
+        <span class='seg small' role='group' aria-label='Units'>$units</span>
+      </nav>
+    </header>
+    <main>
+      <div class='seg tabs' role='group' aria-label='Panel'>$tabs</div>
+      <section class='panel left' aria-label='You'>
+        <div class='score'>$gauge<p class='points'><b id='points'></b><span>of 100</span></p></div>
+        <div id='verdict' role='status'></div>
+        <div class='group you'><h2>You</h2>$you<p class='label'>Build</p><div class='seg' role='group' aria-label='Build'>$build</div></div>
+      </section>
+      <section class='panel right' aria-label='Seat and wheel'>
+        <div class='group seat'>
+          <button type='button' class='main' data-a='best'>Find my best setup<kbd>F</kbd></button>
+          $levers
+          <p class='label'>Feet</p><div class='seg' role='group' aria-label='Feet'>$feet</div>
+          <div id='roof'></div>
+        </div>
+        <div class='group checks'><h2>What you’ll notice</h2><ul id='findings'></ul></div>
+      </section>
+      <div class='studio'><button type='button' data-a='less0' aria-label='Shorter driver'>$prev</button><output id='studio-height'></output><button type='button' data-a='more0' aria-label='Taller driver'>$next</button><button type='button' data-a='best'>Best setup</button></div>
+      <div class='seg views' role='group' aria-label='Camera'>$views</div>
+      <div class='strip' id='strip' role='group' aria-label='Cars, best fit first'></div>
+    </main>
+    <aside id='sheet' role='dialog' aria-modal='false' aria-labelledby='sheet-title' hidden><button type='button' class='turn close' data-a='close' aria-label='Close'>$close</button><div id='sheet-body'></div></aside>
+    <section id='tour' aria-label='Cutaway showcase' hidden>
+      <div class='broadcast'><h2 id='tour-title'></h2><strong>CARTAN <span>Built in Blood</span></strong></div>
+      <div class='telemetry' id='telemetry'></div>
+      <button type='button' class='turn' data-a='stop' id='stop' aria-label='Exit showcase'>$close</button>
+    </section>
+    <dialog id='share' aria-labelledby='share-title'>
+      <div class='share-head'>
+        <h2 id='share-title'>Share your fit</h2>
+        <div class='seg'><button type='button' data-a='share' id='solo' aria-pressed='true'>My setup</button><button type='button' data-a='duel' id='pair' aria-pressed='false'>Head-to-head</button></div>
+        <button type='button' class='turn' data-a='dismiss' aria-label='Close share preview' autofocus>$close</button>
+      </div>
+      <div id='match' hidden>
+        <select aria-label='First car' id='first' data-match='0'></select>
+        <b>vs</b>
+        <select aria-label='Second car' id='second' data-match='1'></select>
+      </div>
+      <div class='print'>
+        <canvas width='1600' height='900' id='poster' role='img' hidden></canvas>
+        <p id='printing' role='status'>Rendering the cutaway…</p>
+      </div>
+      <p id='caption'></p>
+      <div class='share-actions'>
+        <button type='button' data-a='save' id='save' disabled>Save PNG</button>
+        <button type='button' data-a='copyPost'>Copy text</button>
+        <button type='button' data-a='copyLink'>Copy link</button>
+        <a id='tweet' target='_blank' rel='noopener noreferrer'>Draft on X</a>
+      </div>
+      <p id='share-note' role='status'></p>
+      <p id='manual-copy' hidden></p>
+    </dialog>
+    <div class='toast' id='toast' role='status'></div>
+    <div class='loading' id='loading'>$LOADING</div>
+    """
+}
+
+pub fn finding_html(f: Finding) -> str {
+    let mark = level_icon(f.level)
+    let word = ["Clear", "Tight", "Blocked"][f.level]
+    "<li class='l${f.level}'><span class='mark'>$mark<span class='sr'>$word</span></span><span class='name'>${f.name}</span><span class='value'>${f.value}</span><span class='advice'>${f.advice}</span></li>"
+}
+
+/// How one car does at its best setup for this driver.
+pub struct Rank {
+    car: u32
+    setup: Setup
+    score: u64
+    level: u64
+    /// Score with a sunroof, or none when no figure is published.
+    roof: Option<u64>
+    head: str
+    knees: str
+    limit: str
+}
+
+pub fn rank_all(body: Body, inches: bool) -> Vec<Rank> {
+    let out: Vec<Rank> = []
+    for i in 0..CAR_COUNT {
+        let car = car_at(i)
+        let from = Setup { track: 0.0, lift: 0.0, recline: 24.0, reach: 0.0, rake: 0.0, restraint: 0.0, foot: 0.0, sunroof: 0.0 }
+        let s = best_setup(car, body, from)
+        let r = report(car, body, s, inches)
+        let roof: Option<u64> = .None
+        if car.sunroof_headroom > 0.0 {
+            let with = Setup { sunroof: 1.0, ..from }
+            roof = .Some(report(car, body, best_setup(car, body, with), inches).score)
+        }
+        out.push(Rank {
+            car: i, setup: s, score: r.score, level: r.level, roof: roof, head: r.findings[0].value.clone(),
+            knees: r.findings[1].value.clone(), limit: r.limit.clone(),
+        })
+    }
+    out.sort_by { a, b => b.score.cmp(a.score) }
+    out
+}
+
+pub const LOADING: str = "<p>Rolling the car in</p><i></i>"
+
+pub fn strip_html(ranks: Vec<Rank>, now: u32) -> str {
+    let h = ""
+    for r in ranks {
+        let c = car_info(r.car)
+        let on = if r.car == now { "true" } else { "false" }
+        h.push("<button type='button' data-a='car${r.car}' aria-pressed='$on' class='l${r.level}'><small>${c.make}</small><b>${c.name}</b><span class='bar'><i style='width:${r.score}%'></i></span><em>${r.score}</em></button>")
+    }
+    h
+}
+
+pub fn compare_html(ranks: Vec<Rank>, body: Body, now: u32) -> str {
+    let cm = std.f64.round(body.stature / 10.0).to_u64()
+    let h = "<h2 id='sheet-title'>Which car suits you?</h2><p class='lede'>Each car set up as well as it can be for someone $cm cm tall. Choose one to sit in it.</p><div class='scroll'><table><thead><tr><th>Car</th><th>Fit</th><th class='num'>Score</th><th class='num'>With sunroof</th><th class='num'>Head to roof</th><th class='num'>Knees to wheel</th><th>Main limit</th></tr></thead><tbody>"
+    for r in ranks {
+        let c = car_info(r.car)
+        let on = if r.car == now { " class='now'" } else { "" }
+        let mark = level_icon(r.level)
+        let word = if r.level == 2 { "Doesn’t fit" } else if r.level == 0 { "Fits well" } else if r.score >= 65 { "Compromises" } else { "A squeeze" }
+        let roof = if r.roof is .Some(x) { "$x" } else { "No figure" }
+        h.push("<tr$on><th scope='row'><button type='button' data-a='car${r.car}'>${c.make} ${c.name}</button><small>${c.kind}, ${c.years}</small></th><td><span class='state l${r.level}'>$mark$word</span></td><td class='num'><b>${r.score}</b></td><td class='num'>$roof</td><td class='num'>${r.head}</td><td class='num'>${r.knees}</td><td>${r.limit}</td></tr>")
+    }
+    h.push("</tbody></table></div>")
+    h
+}
+
+const FIELD_NAMES: [str; 21] = ["Length", "Width", "Height", "Wheelbase", "Front headroom", "Headroom with sunroof", "Front legroom", "Shoulder room", "Hip above floor", "Seat slide travel", "Seat height travel", "Cushion length", "Wheel behind heel", "Wheel above floor", "Wheel in and out", "Wheel up and down", "Wheel diameter", "Windscreen top behind heel", "", "", "Head restraint top"]
+const FIELD_HINTS: [str; 21] = ["", "Without mirrors", "", "", "Hip point to headliner, plus 102 mm", "0 if unknown", "Ankle to hip point, plus 254 mm", "Door to door at shoulder height", "Seat fully down", "Fully back to fully forward", "0 if fixed", "Backrest to front edge", "Heel on the accelerator to wheel centre, level", "Floor to wheel centre", "Total travel", "Total travel", "", "Heel to the top edge of the glass, level", "", "", "Above the hip point, fully raised"]
+pub const FIELD_KEYS: [str; 21] = ["length", "width", "height", "wheelbase", "headroom", "sunroof", "legroom", "shoulder", "seat", "track", "lift", "cushion", "wheelBack", "wheelUp", "reach", "rake", "rim", "header", "shape", "manual", "restraint"]
+
+pub fn car_numbers(c: Car) -> [f64; 21] {
+    let v: [f64; 21] = [0.0; 21]
+    car_write(c, mut v)
+    v
+}
+
+pub fn measure_html(car: Car, index: u32, inches: bool) -> str {
+    let info = car_info(index)
+    let now = car_numbers(car)
+    let listed = car_numbers(car_at(index))
+    let own = false
+    let parts = ["", ""]
+    let unit = if inches { "in" } else { "cm" }
+    for i in 0..CAR_FIELDS {
+        if FIELD_NAMES[i] == "" { continue }
+        let known = i < (if info.cabin_converted { 4 } else { 8 }) || (info.column_published && (i == 14 || i == 15))
+        let mine = std.f64.abs(now[i] - listed[i]) > 0.05
+        if mine { own = true }
+        let value = ""
+        std.text.push_f64(mut value, if inches { now[i] / 25.4 } else { now[i] / 10.0 }, 1)
+        let tag = if mine { " <em>yours</em>" } else { "" }
+        let hint = if FIELD_HINTS[i] == "" { "" } else { "<small>${FIELD_HINTS[i]}</small>" }
+        let side: u64 = if known { 0 } else { 1 }
+        parts[side].push("<label><span>${FIELD_NAMES[i]}$tag</span><span class='field'><input type='number' inputmode='decimal' step='0.1' min='0' id='f$i' data-f='$i' value='$value'><i>$unit</i></span>$hint</label>")
+    }
+    let reset = if own { "<button type='button' data-a='reset'>Restore listed values</button>" } else { "" }
+    let from = if info.cabin_converted { "Outside" } else { "Outside, headroom, legroom and shoulder" }
+    "<h2 id='sheet-title'>Cabin measurements</h2><p class='lede'>${info.note} $from figures: <a href='${info.source}'>${info.source_name}</a>. Measured the car yourself? Type over any value.</p>$reset<fieldset><legend>Published</legend>${parts[0]}</fieldset><fieldset><legend>Estimated</legend>${parts[1]}</fieldset>"
+}
+
+pub fn about_html() -> str {
+    """
+    <h2 id='sheet-title'>How it works</h2>
+    <p>Published headroom and legroom follow a standard, SAE J1100. Headroom runs from the hip point to the headliner, leaning back 8 degrees, plus 102 mm. Legroom runs from the ankle on the accelerator to the hip point, plus 254 mm. Cartan uses both to place the seat and the roof, then bends a body of your size to reach the pedals and the wheel.</p>
+    <p>Manufacturers rarely publish wheel position, seat travel or seat height. Those are estimates here and are marked as such. Your own proportions, seat foam and trim can move a result by a few centimetres, so treat a close call as a reason to sit in the car.</p>
+    <p>The car you see is a stand-in, stretched to the real car’s length, width, height, wheelbase, roof and seat position. Its styling isn’t the real car’s.</p>
+    <p>This is a shortlisting tool, not a safety assessment. At the test drive, check head clearance, full pedal travel, a full turn of the wheel and the head restraint.</p>
+    <h3>Keys</h3>
+    <p><kbd>Q</kbd> <kbd>E</kbd> change car, <kbd>1</kbd> to <kbd>4</kbd> change camera, <kbd>F</kbd> find the best setup, <kbd>B</kbd> close the body.</p>
+    <h3>Credits</h3>
+    <p>Written in <a href='https://blood-lang.org/'>Blood</a>, <a href='https://github.com/adokce/cartan'>source on GitHub</a>. Car models “Executive Sedan”, “Luxury SUV”, “Electric Fastback” and “Hot Hatchback” by <a href='https://vinish.dev/free-3d-models/'>vinish.dev</a>, <a href='https://creativecommons.org/licenses/by/4.0/'>CC BY 4.0</a>, reshaped to fit each car. Driver by <a href='https://grab3d.com/models/characters/man-in-t-shirt/'>Grab3D</a>, CC0, AI-assisted. Studio light by <a href='https://polyhaven.com/a/brown_photostudio_02'>Poly Haven</a>, CC0.</p>
+    """
+}

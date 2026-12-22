@@ -1,0 +1,116 @@
+namespace cartan
+
+/// One finding, worded for the driver.
+@derive(std.Json)
+pub struct Finding {
+    id: str
+    name: str
+    value: str
+    /// 0 good, 1 tight, 2 blocked.
+    level: u64
+    advice: str
+}
+
+@derive(std.Json)
+pub struct Report {
+    score: u64
+    /// 0 fits well, 1 compromises, 2 something is blocked.
+    level: u64
+    verdict: str
+    summary: str
+    /// The check that costs most, or "None".
+    limit: str
+    findings: Vec<Finding>
+}
+
+pub fn dist(mm: f64, inches: bool) -> str {
+    let s = ""
+    if inches {
+        std.text.push_f64(mut s, mm / 25.4, 1)
+        s.push(" in")
+    } else {
+        std.text.push_f64(mut s, mm / 10.0, 1)
+        s.push(" cm")
+    }
+    s
+}
+
+pub fn degrees(x: f64) -> str {
+    let s = ""
+    std.text.push_f64(mut s, x, 0)
+    s.push("°")
+    s
+}
+
+priv fn spare(x: f64) -> bool { x > 1.0 }
+
+priv fn advise(i: u64, level: u64, car: Car, s: Setup, c: Check) -> str {
+    if level == 0 {
+        return match i {
+            0 => "Clear of the headliner, with room for a bump."
+            1 => "Your thighs and shins clear the wheel."
+            2 => "Your knees are neither folded nor stretched."
+            3 => "Your elbows stay bent with your shoulders on the backrest."
+            4 => "You look out below the windscreen header."
+            5 => "Enough distance from the airbag."
+            6 => "The cushion carries most of your thigh."
+            7 => "Your shoulder clears the door."
+            8 => "The restraint reaches high enough behind your head."
+            _ => "An ordinary driving angle."
+        }.clone()
+    }
+    let text = match i {
+        0 => if s.sunroof == 1.0 { "The sunroof frame takes this space. Look for a car without one." } else if spare(s.lift) { "Pump the seat down." } else if s.recline < 29.0 { "Recline the backrest a little." } else { "The seat is already down, so the roof is the limit." }
+        1 => if spare(car.rake - s.rake) { "Raise the steering wheel." } else if spare(s.track) { "Slide the seat back." } else { "You have to open your knees around the wheel rim." }
+        2 => if c.value > 140.0 { "Slide the seat forward." } else if spare(s.track) { "Slide the seat back." } else if spare(car.lift - s.lift) { "The seat is fully back. Raising it opens the knee angle." } else { "The seat is fully back, so legroom is the limit." }
+        3 => if c.value > 130.0 { if spare(car.reach - s.reach) { "Pull the wheel toward you." } else if s.recline > 22.0 { "Sit more upright to bring the wheel closer." } else { "The wheel is fully out, so the reach stays long." } } else { "Push the wheel in or slide the seat back." }
+        4 => if spare(s.lift) { "Lower the seat to see under the windscreen header." } else if s.recline < 30.0 { "Recline to bring your eyes down." } else { "You will duck to see high traffic lights." }
+        5 => if spare(s.reach) { "Push the wheel in. Keep at least 25 cm to the airbag." } else { "Slide the seat back. Keep at least 25 cm to the airbag." }
+        6 => "The cushion ends well short of your knees. Check this on a long drive."
+        7 => "Your shoulder is close to the door."
+        8 => if spare(RESTRAINT_TRAVEL - s.restraint) { "Raise the head restraint." } else { "Fully raised and still low for you. Check it in the car." }
+        _ => if s.recline > 28.0 { "Leaning back this far makes the space, at the cost of comfort." } else { "Very upright. Recline a little." }
+    }
+    text.clone()
+}
+
+const IDS: [str; 10] = ["head", "knees", "knee-angle", "reach", "view", "chest", "thigh", "shoulder", "restraint", "backrest"]
+const NAMES: [str; 10] = [
+    "Head to roof", "Knees to wheel", "Knee angle", "Elbow angle", "View under header",
+    "Chest to wheel", "Thigh past cushion", "Shoulder to door", "Head above restraint", "Backrest angle",
+]
+
+pub fn report(car: Car, body: Body, s: Setup, inches: bool) -> Report {
+    let cs = checks(car, body, s, solve(car, body, s))
+    let findings: Vec<Finding> = []
+    let tight: u64 = 0
+    let blocked: u64 = 0
+    let main: u64 = 0
+    for i in 0..CHECKS {
+        let level = cs[i].level()
+        if level == 1 { tight += 1 }
+        if level == 2 { blocked += 1 }
+        if cs[i].miss * WEIGHTS[i] > cs[main].miss * WEIGHTS[main] { main = i }
+        let value = if i == 3 && cs[i].value > 180.0 {
+            let far = dist(cs[i].value - 180.0, inches)
+            "$far too far"
+        } else if i == 2 || i == 3 || i == 4 || i == 9 {
+            degrees(cs[i].value)
+        } else {
+            dist(cs[i].value, inches)
+        }
+        findings.push(Finding {
+            id: IDS[i].clone(), name: NAMES[i].clone(), value: move value, level: level,
+            advice: advise(i, level, car, s, cs[i]),
+        })
+    }
+    let points = std.f64.round(score(cs)).to_u64()
+    let verdict = if blocked > 0 { "Doesn't fit like this" } else if points >= 85 { "Fits well" } else if points >= 65 { "Fits, with compromises" } else { "A squeeze" }
+    let summary = if tight + blocked == 0 { "Every check is clear." } else {
+        let name = NAMES[main].clone()
+        let tip = advise(main, cs[main].level(), car, s, cs[main])
+        "$name is the main limit. $tip"
+    }
+    let level: u64 = if blocked > 0 { 2 } else if points >= 85 { 0 } else { 1 }
+    Report { score: points, level: level, verdict: verdict.clone(), summary: move summary, limit: if tight + blocked == 0 { "None" } else { NAMES[main].clone() }, findings: move findings }
+}

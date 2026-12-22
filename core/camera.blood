@@ -1,0 +1,120 @@
+namespace cartan
+
+/// Orbit angles in degrees, distance and target in millimetres. In the driver's seat the eye comes
+/// from the pose and only yaw, pitch and field of view apply.
+@derive(Copy)
+pub struct Camera {
+    seated: bool
+    yaw: f64
+    pitch: f64
+    distance: f64
+    target: V3
+    fov: f64
+    width: f64
+    height: f64
+}
+
+pub fn camera_read(a: [f64]) -> Camera {
+    Camera {
+        seated: a[0] > 0.5, yaw: a[1], pitch: a[2], distance: a[3], target: v3(a[4], a[5], a[6]),
+        fov: clamp(a[7], 15.0, 110.0), width: std.f64.max(a[8], 1.0), height: std.f64.max(a[9], 1.0),
+    }
+}
+
+@derive(Copy)
+pub struct Lens {
+    eye: V3
+    right: V3
+    up: V3
+    fwd: V3
+    /// Focal length over half the height, then over half the width.
+    fy: f64
+    fx: f64
+    near: f64
+    far: f64
+}
+
+pub fn lens(c: Camera, eye: V3) -> Lens {
+    let p = rad(clamp(c.pitch, -89.0, 89.0))
+    let y = rad(c.yaw)
+    let out = v3(std.f64.cos(p) * std.f64.cos(y), std.f64.sin(p), std.f64.cos(p) * std.f64.sin(y))
+    let fwd = if c.seated { out } else { out.scale(-1.0) }
+    let at = if c.seated { eye } else { c.target.add(out.scale(c.distance)) }
+    let right = fwd.cross(v3(0.0, 1.0, 0.0)).unit()
+    let fy = 1.0 / std.f64.tan(rad(c.fov) * 0.5)
+    Lens {
+        eye: at, right: right, up: right.cross(fwd), fwd: fwd, fy: fy, fx: fy * c.height / c.width,
+        near: if c.seated { 40.0 } else { 120.0 }, far: 40000.0,
+    }
+}
+
+/// Column-major clip matrix for positions in metres.
+pub fn Lens.matrix(l: Lens) -> [f64; 16] {
+    let e = l.eye.scale(0.001)
+    let n = l.near * 0.001
+    let f = l.far * 0.001
+    let a = (f + n) / (n - f)
+    let b = 2.0 * f * n / (n - f)
+    let x = l.right.scale(l.fx)
+    let y = l.up.scale(l.fy)
+    let z = l.fwd.scale(-a)
+    [
+        x.x, y.x, z.x, l.fwd.x,
+        x.y, y.y, z.y, l.fwd.y,
+        x.z, y.z, z.z, l.fwd.z,
+        -x.dot(e), -y.dot(e), -z.dot(e) + b, -l.fwd.dot(e),
+    ]
+}
+
+/// Pixels from the top left; z is depth in millimetres, negative when behind the camera.
+pub fn Lens.pixel(l: Lens, c: Camera, p: V3) -> V3 {
+    let d = p.sub(l.eye)
+    let w = d.dot(l.fwd)
+    let k = 1.0 / std.f64.max(w, 1.0)
+    v3((d.dot(l.right) * l.fx * k + 1.0) * 0.5 * c.width, (1.0 - d.dot(l.up) * l.fy * k) * 0.5 * c.height, w)
+}
+
+/// The point on a control that should follow the pointer.
+priv fn handle(car: Car, body: Body, part: u64, s: Setup) -> V3 {
+    let p = solve(car, body, s)
+    let a = rad(s.recline)
+    if part == PART_BACK || part == PART_KNOB {
+        p.hip.add(v3(-std.f64.sin(a), std.f64.cos(a), 0.0).scale(520.0))
+    } else if part == PART_RESTRAINT {
+        p.hip.add(v3(-std.f64.sin(a), std.f64.cos(a), 0.0).scale(car.restraint + s.restraint))
+    } else if part == PART_WHEEL || part == PART_COLUMN {
+        p.wheel.o
+    } else {
+        p.hip
+    }
+}
+
+/// Turns a pointer movement in pixels into lever movement, so the part stays under the pointer.
+pub fn drag(car: Car, body: Body, s: Setup, c: Camera, part: u64, dx: f64, dy: f64) -> Setup {
+    let axes: [u64; 2] = if part == PART_SEAT { [0, 1] } else if part == PART_BAR { [0, 0] } else if part == PART_PUMP { [1, 1] } else if part == PART_BACK || part == PART_KNOB { [2, 2] } else if part == PART_RESTRAINT { [5, 5] } else { [3, 4] }
+    let l = lens(c, solve(car, body, s).eye)
+    let cols: [V3; 2] = [v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0)]
+    for i in 0..2 {
+        // Probe toward the middle of the travel so an end stop never hides the direction.
+        let probe = nudge(car, s, axes[i], 0.02)
+        let back = nudge(car, s, axes[i], -0.02)
+        let hi = l.pixel(c, handle(car, body, part, probe))
+        let lo = l.pixel(c, handle(car, body, part, back))
+        let moved = if probe == s || back == s { 0.02 } else { 0.04 }
+        let j = hi.sub(lo).scale(1.0 / moved)
+        cols[i] = v3(j.x, j.y, 0.0)
+    }
+    let d = v3(dx, dy, 0.0)
+    let soft = 4.0
+    if axes[0] == axes[1] {
+        nudge(car, s, axes[0], cols[0].dot(d) / (cols[0].dot(cols[0]) + soft))
+    } else {
+        let aa = cols[0].dot(cols[0]) + soft
+        let bb = cols[1].dot(cols[1]) + soft
+        let ab = cols[0].dot(cols[1])
+        let det = aa * bb - ab * ab
+        let u = cols[0].dot(d)
+        let v = cols[1].dot(d)
+        nudge(car, nudge(car, s, axes[0], (u * bb - v * ab) / det), axes[1], (v * aa - u * ab) / det)
+    }
+}

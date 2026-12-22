@@ -1,0 +1,426 @@
+namespace cartan
+
+const TRIANGLES: u32 = 4
+const FLOAT: u32 = 0x1406
+const UINT: u32 = 0x1405
+const BYTE: u32 = 0x1401
+const TEX2D: u32 = 0x0DE1
+const ARRAY: u32 = 0x8892
+const ELEMENTS: u32 = 0x8893
+const FRAMEBUFFER: u32 = 0x8D40
+const STORE: u32 = 0x8D41
+const DEPTH_TEST: u32 = 0x0B71
+const BLEND: u32 = 0x0BE2
+const SHADOW: u32 = 2048
+
+/// A vertex array with its buffers.
+@derive(Copy)
+pub struct Shape {
+    vao: u32
+    vbo: u32
+    ibo: u32
+}
+
+/// Uniform places of the surface program.
+@derive(Copy)
+priv struct Places {
+    clip: u32
+    light: u32
+    bones: u32
+    mirror: u32
+    sun: u32
+    soft: u32
+    color: u32
+    has: u32
+    pbr: u32
+    glow: u32
+    eye: u32
+    accent: u32
+    cut: u32
+    alpha_cut: u32
+    keep: u32
+    lamp: u32
+    cheap: u32
+    hot: u32
+}
+
+pub struct Gpu {
+    gl: u32
+    surface: u32
+    at: Places
+    depth: u32
+    depth_clip: u32
+    depth_bones: u32
+    hall: u32
+    floor: u32
+    finish: u32
+    shadow_target: u32
+    shadow_map: u32
+    sky: u32
+    soft: Vec<f32>
+    empty: u32
+    // Sized with the canvas.
+    w: u32
+    h: u32
+    samples: u32
+    many: u32
+    many_depth: u32
+    single: u32
+    picture: u32
+    light: [f64; 16]
+    sun: V3
+}
+
+priv fn move_text(s: str) -> str { s.clone() }
+
+priv fn program(gl: u32, move vert: str, move frag: str) -> u32 needs { Js } {
+    let p = Js.create_program(gl)
+    for (kind, body) in [(0x8B31u32, vert), (0x8B30, frag)] {
+        let s = Js.create_shader(gl, kind)
+        let src = "${HEAD}${body}"
+        Js.shader_source(gl, s, src)
+        Js.compile(gl, s)
+        Js.attach(gl, p, s)
+        Js.drop(s)
+    }
+    Js.link(gl, p)
+    p
+}
+
+priv fn f32s(m: [f64]) -> Vec<f32> { [x.to_f32() for x in m] }
+
+/// An orthographic light looking at the middle of the car.
+priv fn light_matrix(sun: V3) -> [f64; 16] {
+    let at = v3(-0.85, 0.35, 0.0)
+    let right = v3(0.0, 1.0, 0.0).cross(sun).unit()
+    let up = sun.cross(right)
+    let f = sun.scale(-1.0)
+    let s = 1.0 / 3.3
+    let d = 1.0 / 7.0
+    [
+        right.x * s, up.x * s, f.x * d, 0.0, right.y * s, up.y * s, f.y * d, 0.0,
+        right.z * s, up.z * s, f.z * d, 0.0, -right.dot(at) * s, -up.dot(at) * s, -f.dot(at) * d, 1.0,
+    ]
+}
+
+pub fn Gpu.open(gl: u32) -> Gpu needs { Js } {
+    let half = Js.extension(gl, "EXT_color_buffer_float")
+    if half > 0 { Js.drop(half) }
+    let surface_src = "${LIGHT_LIB}${SURFACE_FRAG}"
+    let floor_src = "${LIGHT_LIB}${FLOOR_FRAG}"
+    let surface = program(gl, move_text(SKIN_VERT), move_text(surface_src))
+    let depth = program(gl, move_text(SKIN_VERT), move_text(DEPTH_FRAG))
+    let floor = program(gl, move_text(FLOOR_VERT), move_text(floor_src))
+    let finish = program(gl, move_text(FULL_VERT), move_text(FINISH_FRAG))
+    let at = Places {
+        clip: Js.uniform(gl, surface, "uClip"), light: Js.uniform(gl, surface, "uLight"),
+        bones: Js.uniform(gl, surface, "uBones"), mirror: Js.uniform(gl, surface, "uMirror"),
+        sun: Js.uniform(gl, surface, "uSun"), soft: Js.uniform(gl, surface, "uSoft"),
+        color: Js.uniform(gl, surface, "uColor"), has: Js.uniform(gl, surface, "uHas"),
+        pbr: Js.uniform(gl, surface, "uPbr"), glow: Js.uniform(gl, surface, "uGlow"),
+        eye: Js.uniform(gl, surface, "uEye"), accent: Js.uniform(gl, surface, "uAccent"),
+        cut: Js.uniform(gl, surface, "uCut"), alpha_cut: Js.uniform(gl, surface, "uAlphaCut"),
+        keep: Js.uniform(gl, surface, "uShadeKeep"), lamp: Js.uniform(gl, surface, "uLamp"), cheap: Js.uniform(gl, surface, "uCheap"), hot: Js.uniform(gl, surface, "uHot"),
+    }
+    Js.use_program(gl, surface)
+    let slot: i32 = 0
+    for name in ["uBase", "uBump", "uRough", "uGlowMap", "uShadow", "uSky"] {
+        let u = Js.uniform(gl, surface, name)
+        Js.u1i(gl, u, slot)
+        Js.drop(u)
+        slot += 1
+    }
+    Js.use_program(gl, floor)
+    let fs = Js.uniform(gl, floor, "uShadow")
+    Js.u1i(gl, fs, 4)
+    Js.drop(fs)
+    // Shadow map with hardware comparison.
+    let map = Js.create_texture(gl)
+    Js.active_texture(gl, 0x84C4)
+    Js.bind_texture(gl, TEX2D, map)
+    Js.texture_store(gl, TEX2D, 1, 0x81A6, SHADOW, SHADOW)
+    for (k, v) in [(0x2801u32, 0x2601u32), (0x2800, 0x2601), (0x2802, 0x812F), (0x2803, 0x812F), (0x884C, 0x884E)] { Js.texture_set(gl, TEX2D, k, v) }
+    let target = Js.create_target(gl)
+    Js.bind_target(gl, FRAMEBUFFER, target)
+    Js.target_texture(gl, FRAMEBUFFER, 0x8D00, TEX2D, map, 0)
+    Js.bind_target(gl, FRAMEBUFFER, 0)
+    let sun = v3(0.42, 1.15, -0.78).unit()
+    Gpu {
+        gl: gl, surface: surface, at: at, depth: depth, depth_clip: Js.uniform(gl, depth, "uClip"),
+        depth_bones: Js.uniform(gl, depth, "uBones"), hall: program(gl, move_text(FULL_VERT), move_text(HALL_FRAG)), floor: floor,
+        finish: finish, shadow_target: target, shadow_map: map, sky: 0, soft: [], empty: Js.create_vao(gl),
+        w: 0, h: 0, samples: Js.create_target(gl), many: Js.create_store(gl), many_depth: Js.create_store(gl),
+        single: Js.create_target(gl), picture: 0, light: light_matrix(sun), sun: sun,
+    }
+}
+
+/// Any shader complaint, for the console-less moments.
+pub fn Gpu.trouble(g: Gpu) -> str needs { Js } {
+    let buffer: [u8; 2000] = [0; 2000]
+    let all = ""
+    for p in [g.surface, g.depth, g.hall, g.floor, g.finish] {
+        let n = Js.program_log(g.gl, p, mut buffer)
+        all.push(taken(buffer, n))
+    }
+    all
+}
+
+pub fn Gpu.shape(g: Gpu) -> Shape needs { Js } {
+    let gl = g.gl
+    let s = Shape { vao: Js.create_vao(gl), vbo: Js.create_buffer(gl), ibo: Js.create_buffer(gl) }
+    Js.bind_vao(gl, s.vao)
+    Js.bind_buffer(gl, ARRAY, s.vbo)
+    Js.bind_buffer(gl, ELEMENTS, s.ibo)
+    for (i, size, at) in [(0u32, 3u32, 0u32), (1, 3, 12), (2, 2, 24), (3, 4, 32), (4, 4, 48)] {
+        Js.attribute_on(gl, i)
+        Js.attribute_at(gl, i, size, FLOAT, 0, 64, at)
+    }
+    s
+}
+
+pub fn Gpu.fill(g: Gpu, s: Shape, verts: [f32], index: [u32]) needs { Js } {
+    Js.bind_vao(g.gl, s.vao)
+    Js.bind_buffer(g.gl, ARRAY, s.vbo)
+    Js.vertex_data(g.gl, ARRAY, verts, 0x88E8)
+    Js.index_data(g.gl, ELEMENTS, index, 0x88E8)
+}
+
+pub fn Gpu.upload(g: Gpu, pic: image.Image, colour: bool) -> u32 needs { Js } {
+    let gl = g.gl
+    let t = Js.create_texture(gl)
+    Js.active_texture(gl, 0x84C0)
+    Js.bind_texture(gl, TEX2D, t)
+    Js.texture_bytes(gl, TEX2D, 0, if colour { 0x8C43 } else { 0x8058 }, pic.w, pic.h, 0, 0x1908, BYTE, pic.pixels)
+    Js.mipmaps(gl, TEX2D)
+    Js.texture_set(gl, TEX2D, 0x2801, 0x2703)
+    t
+}
+
+pub fn Gpu.set_sky(mut g: Gpu, sky: Sky) needs { Js } {
+    let gl = g.gl
+    g.sky = Js.create_texture(gl)
+    Js.active_texture(gl, 0x84C5)
+    Js.bind_texture(gl, TEX2D, g.sky)
+    Js.texture_floats(gl, TEX2D, 0, 0x881A, sky.w.to_u32(), sky.h.to_u32(), 0, 0x1908, FLOAT, sky.pixels)
+    Js.mipmaps(gl, TEX2D)
+    Js.texture_set(gl, TEX2D, 0x2801, 0x2703)
+    Js.texture_set(gl, TEX2D, 0x2803, 0x812F)
+    g.soft = sky.soft.clone()
+}
+
+/// Remakes the picture the scene is drawn into when the canvas changes size.
+pub fn Gpu.resize(mut g: Gpu, w: u32, h: u32) needs { Js } {
+    if g.w == w && g.h == h { return }
+    let gl = g.gl
+    g.w = w
+    g.h = h
+    if g.picture > 0 {
+        Js.delete_texture(gl, g.picture)
+        Js.drop(g.picture)
+    }
+    let levels: u32 = 1
+    let side = if w > h { w } else { h }
+    while side > 1 {
+        side = side / 2
+        levels += 1
+    }
+    g.picture = Js.create_texture(gl)
+    Js.active_texture(gl, 0x84C0)
+    Js.bind_texture(gl, TEX2D, g.picture)
+    Js.texture_store(gl, TEX2D, levels, 0x881A, w, h)
+    for (k, v) in [(0x2801u32, 0x2703u32), (0x2802, 0x812F), (0x2803, 0x812F)] { Js.texture_set(gl, TEX2D, k, v) }
+    Js.bind_store(gl, STORE, g.many)
+    Js.store_samples(gl, STORE, 4, 0x881A, w, h)
+    Js.bind_store(gl, STORE, g.many_depth)
+    Js.store_samples(gl, STORE, 4, 0x81A6, w, h)
+    Js.bind_target(gl, FRAMEBUFFER, g.samples)
+    Js.target_store(gl, FRAMEBUFFER, 0x8CE0, STORE, g.many)
+    Js.target_store(gl, FRAMEBUFFER, 0x8D00, STORE, g.many_depth)
+    Js.bind_target(gl, FRAMEBUFFER, g.single)
+    Js.target_texture(gl, FRAMEBUFFER, 0x8CE0, TEX2D, g.picture, 0)
+}
+
+/// One thing to draw: a shape, its bones, and how it shows.
+pub struct Item {
+    shape: Shape
+    bones: Vec<f32>
+    runs: Vec<Run>
+}
+
+/// Indices that share a material. Texture handles are 0 when absent.
+@derive(Copy)
+pub struct Run {
+    first: u32
+    count: u32
+    color: Rgb
+    alpha: f64
+    metal: f64
+    rough: f64
+    coat: f64
+    glow: Rgb
+    base: u32
+    bump: u32
+    surface: u32
+    light: u32
+    cut: bool
+    hot: f64
+    shadow: bool
+}
+
+pub fn bone_floats(bones: [Frame]) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(512)
+    for b in bones {
+        for x in [b.ax.x, b.ax.y, b.ax.z, 0.0, b.ay.x, b.ay.y, b.ay.z, 0.0, b.az.x, b.az.y, b.az.z, 0.0, b.o.x, b.o.y, b.o.z, 1.0] { v.push(x.to_f32()) }
+    }
+    v
+}
+
+@derive(Copy)
+pub struct Shot {
+    lens: Lens
+    ground: f64
+    /// Body in front of this plane is cut away. Below -1.5 nothing is.
+    cut: f64
+    inside: bool
+}
+
+priv fn draw_items(g: Gpu, items: Vec<Item>, clear: bool) needs { Js } {
+    let gl = g.gl
+    for item in items {
+        let ready = false
+        for r in item.runs {
+            if (r.alpha < 1.0) != clear { continue }
+            if !ready {
+                Js.bind_vao(gl, item.shape.vao)
+                Js.mat4(gl, g.at.bones, 0, item.bones)
+                ready = true
+            }
+            let unit: u32 = 0x84C0
+            for t in [r.base, r.bump, r.surface, r.light] {
+                if t > 0 {
+                    Js.active_texture(gl, unit)
+                    Js.bind_texture(gl, TEX2D, t)
+                }
+                unit += 1
+            }
+            Js.u4f(gl, g.at.color, r.color.r, r.color.g, r.color.b, r.alpha)
+            Js.u4f(gl, g.at.has, yes(r.base), yes(r.bump), yes(r.surface), yes(r.light))
+            Js.u3f(gl, g.at.pbr, r.metal, r.rough, r.coat)
+            Js.u3f(gl, g.at.glow, r.glow.r, r.glow.g, r.glow.b)
+            Js.u1f(gl, g.at.alpha_cut, if r.cut { 0.5 } else { 0.0 })
+            Js.u1f(gl, g.at.hot, r.hot)
+            Js.draw_elements(gl, TRIANGLES, r.count, UINT, r.first * 4)
+        }
+    }
+}
+
+priv fn yes(t: u32) -> f64 { if t > 0 { 1.0 } else { 0.0 } }
+
+priv fn send(gl: u32, p: u32, name: str, v: V3) needs { Js } {
+    let u = Js.uniform(gl, p, name)
+    Js.u3f(gl, u, v.x, v.y, v.z)
+    Js.drop(u)
+}
+
+priv fn send_matrix(gl: u32, p: u32, name: str, m: [f32]) needs { Js } {
+    let u = Js.uniform(gl, p, name)
+    Js.mat4(gl, u, 0, m)
+    Js.drop(u)
+}
+
+pub fn Gpu.draw(g: Gpu, items: Vec<Item>, shot: Shot, new_shadow: bool) needs { Js } {
+    let gl = g.gl
+    let light = f32s(g.light)
+    let l = shot.lens
+    let clip = f32s(l.matrix())
+    let eye = l.eye.scale(0.001)
+    Js.enable(gl, DEPTH_TEST)
+    Js.disable(gl, BLEND)
+    Js.depth_mask(gl, 1)
+    if new_shadow {
+        Js.bind_target(gl, FRAMEBUFFER, g.shadow_target)
+        Js.viewport(gl, 0, 0, SHADOW, SHADOW)
+        Js.clear(gl, 0x100)
+        Js.use_program(gl, g.depth)
+        Js.mat4(gl, g.depth_clip, 0, light)
+        let mirror = Js.uniform(gl, g.depth, "uMirror")
+        Js.u1f(gl, mirror, 99.0)
+        Js.drop(mirror)
+        Js.enable(gl, 0x8037)
+        Js.offset(gl, 1.5, 2.0)
+        for item in items {
+            Js.bind_vao(gl, item.shape.vao)
+            Js.mat4(gl, g.depth_bones, 0, item.bones)
+            for r in item.runs { if r.shadow && r.alpha >= 1.0 { Js.draw_elements(gl, TRIANGLES, r.count, UINT, r.first * 4) } }
+        }
+        Js.disable(gl, 0x8037)
+    }
+    Js.bind_target(gl, FRAMEBUFFER, g.samples)
+    Js.viewport(gl, 0, 0, g.w, g.h)
+    Js.clear_color(gl, 0.0, 0.0, 0.0, 1.0)
+    Js.clear(gl, 0x4100)
+    // The hall.
+    Js.disable(gl, DEPTH_TEST)
+    Js.use_program(gl, g.hall)
+    send(gl, g.hall, "uRight", l.right.scale(1.0 / l.fx))
+    send(gl, g.hall, "uUp", l.up.scale(1.0 / l.fy))
+    send(gl, g.hall, "uFwd", l.fwd)
+    Js.bind_vao(gl, g.empty)
+    Js.draw_arrays(gl, TRIANGLES, 0, 3)
+    Js.enable(gl, DEPTH_TEST)
+    Js.active_texture(gl, 0x84C4)
+    Js.bind_texture(gl, TEX2D, g.shadow_map)
+    Js.active_texture(gl, 0x84C5)
+    Js.bind_texture(gl, TEX2D, g.sky)
+    Js.use_program(gl, g.surface)
+    Js.mat4(gl, g.at.clip, 0, clip)
+    Js.mat4(gl, g.at.light, 0, light)
+    Js.u3f(gl, g.at.sun, g.sun.x, g.sun.y, g.sun.z)
+    Js.u3fv(gl, g.at.soft, g.soft)
+    Js.u3f(gl, g.at.accent, 0.10, 0.22, 1.6)
+    Js.u1f(gl, g.at.cut, shot.cut)
+    Js.u1f(gl, g.at.keep, if shot.inside { 0.35 } else { 0.0 })
+    Js.u1f(gl, g.at.lamp, if shot.inside { 0.12 } else { 1.0 })
+    if !shot.inside && eye.y > shot.ground {
+        // The reflection: everything again, upside down, then the floor laid over it.
+        Js.u1f(gl, g.at.cheap, 1.0)
+        Js.u1f(gl, g.at.mirror, shot.ground)
+        Js.u3f(gl, g.at.eye, eye.x, shot.ground * 2.0 - eye.y, eye.z)
+        draw_items(g, items, false)
+        Js.enable(gl, BLEND)
+        Js.blend(gl, 1, 0x0303)
+        Js.use_program(gl, g.floor)
+        send_matrix(gl, g.floor, "uClip", clip)
+        send_matrix(gl, g.floor, "uLight", light)
+        send(gl, g.floor, "uEye", eye)
+        let lv = Js.uniform(gl, g.floor, "uLevel")
+        Js.u1f(gl, lv, shot.ground)
+        Js.drop(lv)
+        Js.bind_vao(gl, g.empty)
+        Js.draw_arrays(gl, 5, 0, 4)
+        Js.disable(gl, BLEND)
+        Js.use_program(gl, g.surface)
+    }
+    Js.u1f(gl, g.at.cheap, 0.0)
+    Js.u1f(gl, g.at.mirror, 99.0)
+    Js.u3f(gl, g.at.eye, eye.x, eye.y, eye.z)
+    draw_items(g, items, false)
+    Js.enable(gl, BLEND)
+    Js.blend(gl, 1, 0x0303)
+    Js.depth_mask(gl, 0)
+    draw_items(g, items, true)
+    Js.depth_mask(gl, 1)
+    Js.disable(gl, BLEND)
+    // Resolve, blur through the mip chain, and finish.
+    Js.bind_target(gl, 0x8CA8, g.samples)
+    Js.bind_target(gl, 0x8CA9, g.single)
+    Js.blit(gl, 0, 0, g.w, g.h, 0, 0, g.w, g.h, 0x4000, 0x2600)
+    Js.bind_target(gl, FRAMEBUFFER, 0)
+    Js.active_texture(gl, 0x84C0)
+    Js.bind_texture(gl, TEX2D, g.picture)
+    Js.mipmaps(gl, TEX2D)
+    Js.disable(gl, DEPTH_TEST)
+    Js.use_program(gl, g.finish)
+    Js.bind_vao(gl, g.empty)
+    Js.draw_arrays(gl, TRIANGLES, 0, 3)
+}

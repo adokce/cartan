@@ -1,0 +1,69 @@
+namespace cartan
+
+/// Millimetres. +x is forward, +y is up, +z is the passenger side of a left-hand-drive car.
+/// The origin is the accelerator heel point on the floor (SAE J1100 AHP) at the car's centreline.
+@derive(Copy, Eq)
+pub struct V3 {
+    x: f64
+    y: f64
+    z: f64
+}
+
+@inline
+pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x: x, y: y, z: z } }
+
+@inline
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+@inline
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+@inline
+pub fn V3.scale(a: V3, k: f64) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+
+@inline
+pub fn V3.dot(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+@inline
+pub fn V3.cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+@inline
+pub fn V3.size(a: V3) -> f64 { std.f64.sqrt(a.dot(a)) }
+
+pub fn V3.unit(a: V3) -> V3 {
+    let n = a.size()
+    if n < 0.000001 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / n) }
+}
+
+@inline
+pub fn V3.lerp(a: V3, b: V3, t: f64) -> V3 { a.add(b.sub(a).scale(t)) }
+
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn rad(deg: f64) -> f64 { deg * std.f64.PI / 180.0 }
+
+pub fn deg(r: f64) -> f64 { r * 180.0 / std.f64.PI }
+
+/// Eases 0..1 with flat ends.
+pub fn ease(t: f64) -> f64 {
+    let c = clamp(t, 0.0, 1.0)
+    c * c * (3.0 - 2.0 * c)
+}
+
+/// The angle at `mid`, in degrees.
+pub fn angle_at(a: V3, mid: V3, b: V3) -> f64 {
+    deg(std.f64.acos(clamp(a.sub(mid).unit().dot(b.sub(mid).unit()), -1.0, 1.0)))
+}
+
+/// How far along a..b (0..1) the point nearest to `p` lies.
+pub fn nearest_t(p: V3, a: V3, b: V3) -> f64 {
+    let ab = b.sub(a)
+    let n = ab.dot(ab)
+    if n < 0.000001 { 0.0 } else { clamp(p.sub(a).dot(ab) / n, 0.0, 1.0) }
+}

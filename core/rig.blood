@@ -1,0 +1,458 @@
+namespace cartan
+
+/// Parts a pointer can grab.
+pub const PART_SEAT: u64 = 1
+pub const PART_BACK: u64 = 2
+pub const PART_RESTRAINT: u64 = 3
+pub const PART_WHEEL: u64 = 4
+pub const PART_BAR: u64 = 5
+pub const PART_PUMP: u64 = 6
+pub const PART_KNOB: u64 = 7
+pub const PART_COLUMN: u64 = 8
+
+/// Groups of car geometry that move as one. The driver's seat comes first, then the passenger's.
+pub const GROUP_BODY: u64 = 0
+pub const GROUP_BASE: u64 = 1
+pub const GROUP_BACK: u64 = 2
+pub const GROUP_REST: u64 = 3
+pub const GROUP_WHEEL: u64 = 4
+pub const GROUP_TYRES: u64 = 5
+pub const GROUP_PASSENGER: u64 = 9
+pub const BONES: u64 = 32
+
+/// Reference points measured in one of the car files, in its own metres.
+@derive(Copy)
+pub struct Anchor {
+    heel: f64
+    floor: f64
+    axle_f: f64
+    axle_r: f64
+    header: f64
+    cowl: f64
+    lining: f64
+    outer: f64
+    belt: f64
+    half: f64
+    nose: f64
+    tail: f64
+    tyre: f64
+    wheel: V3
+    /// Hip point of the front seat as modelled.
+    hip: V3
+}
+
+pub const BODIES: u64 = 4
+
+pub fn anchor(body: u64) -> Anchor {
+    match body {
+        0 => Anchor { heel: 0.74, floor: 0.23, axle_f: 1.49, axle_r: -1.49, header: 0.04, cowl: 0.91, lining: 1.425, outer: 1.463, belt: 1.02, half: 0.94, nose: 2.36, tail: -2.61, tyre: 0.345, wheel: v3(0.27, 0.80, -0.37), hip: v3(-0.28, 0.655, -0.37) }
+        1 => Anchor { heel: 0.78, floor: 0.40, axle_f: 1.47, axle_r: -1.50, header: 0.03, cowl: 0.90, lining: 1.78, outer: 1.82, belt: 1.14, half: 0.98, nose: 2.42, tail: -2.53, tyre: 0.39, wheel: v3(0.34, 0.93, -0.41), hip: v3(-0.16, 0.88, -0.41) }
+        2 => Anchor { heel: 0.76, floor: 0.22, axle_f: 1.46, axle_r: -1.46, header: 0.02, cowl: 0.97, lining: 1.355, outer: 1.39, belt: 0.98, half: 0.92, nose: 2.22, tail: -2.37, tyre: 0.345, wheel: v3(0.37, 0.78, -0.37), hip: v3(-0.20, 0.645, -0.37) }
+        _ => Anchor { heel: 0.68, floor: 0.19, axle_f: 1.32, axle_r: -1.28, header: 0.0, cowl: 0.86, lining: 1.425, outer: 1.475, belt: 0.96, half: 0.92, nose: 2.11, tail: -2.06, tyre: 0.325, wheel: v3(0.25, 0.78, -0.36), hip: v3(-0.18, 0.625, -0.36) }
+    }
+}
+
+pub fn body_file(body: u64) -> str {
+    match body {
+        0 => "models/executive-sedan.glb"
+        1 => "models/luxury-suv.glb"
+        2 => "models/electric-fastback.glb"
+        _ => "models/hot-hatchback.glb"
+    }.clone()
+}
+
+/// Which body stands in for a car, and its paint.
+pub fn body_of(car: u32) -> u64 {
+    match car {
+        1 | 4 | 7 | 13 => 1
+        6 | 11 => 3
+        8 | 9 => 2
+        _ => 0
+    }
+}
+
+pub fn paint_of(car: u32) -> Rgb {
+    match car {
+        0 => rgb(0.012, 0.045, 0.19)
+        1 => rgb(0.32, 0.34, 0.37)
+        2 => rgb(0.10, 0.11, 0.125)
+        3 => rgb(0.55, 0.57, 0.60)
+        4 => rgb(0.035, 0.085, 0.075)
+        5 => rgb(0.045, 0.05, 0.10)
+        6 => rgb(0.36, 0.012, 0.018)
+        7 => rgb(0.30, 0.008, 0.02)
+        8 => rgb(0.20, 0.235, 0.26)
+        9 => rgb(0.62, 0.62, 0.63)
+        11 => rgb(0.55, 0.30, 0.02)
+        12 => rgb(0.15, 0.165, 0.185)
+        13 => rgb(0.16, 0.22, 0.27)
+        _ => rgb(0.018, 0.018, 0.02)
+    }
+}
+
+priv fn starts(s: str, t: str) -> bool { s.starts_with(t) }
+
+priv fn find_root(mut up: Vec<u32>, i: u32) -> u32 {
+    let x = i
+    while up[x.to_u64()] != x {
+        up[x.to_u64()] = up[up[x.to_u64()].to_u64()]
+        x = up[x.to_u64()]
+    }
+    x
+}
+
+@derive(Copy)
+priv struct Box3 { lo: V3, hi: V3 }
+
+/// Splits the front seats, wheels and steering wheel out of a car by writing bone numbers.
+pub fn split_car(mut m: Model, a: Anchor) {
+    let n = m.verts.len() / VERTEX
+    let up: Vec<u32> = Vec.with_capacity<u32>(n)
+    for i in 0..n { up.push(i.to_u32()) }
+    let same: Map<u64, u32> = Map.new()
+    for q in 0..m.prims.len() {
+        let name: str = m.materials[m.prims[q].material].name.clone()
+        let fixed: u64 = if starts(m.prims[q].node, "Steering") { GROUP_WHEEL } else if m.prims[q].node == "Wheel_FL" { GROUP_TYRES } else if m.prims[q].node == "Wheel_FR" { GROUP_TYRES + 1 } else if m.prims[q].node == "Wheel_RL" { GROUP_TYRES + 2 } else if m.prims[q].node == "Wheel_RR" { GROUP_TYRES + 3 } else { 0 }
+        let first = m.prims[q].first
+        let count = m.prims[q].count
+        if fixed > 0 {
+            for t in first..first + count { m.verts[m.index[t].to_u64() * VERTEX + 8] = fixed.to_f32() }
+            continue
+        }
+        let soft = starts(name, "Seat")
+        if !(soft || name == "Belt_Red" || name == "Trim" || name == "Chrome") { continue }
+        // Weld by position, join triangles into pieces, then judge each piece by its size and place.
+        same.clear()
+        for t in first..first + count {
+            let i = m.index[t]
+            let o = i.to_u64() * VERTEX
+            let kx = std.f64.round((m.verts[o].to_f64() + 8.0) * 8000.0).to_u64()
+            let ky = std.f64.round((m.verts[o + 1].to_f64() + 8.0) * 8000.0).to_u64()
+            let kz = std.f64.round((m.verts[o + 2].to_f64() + 8.0) * 8000.0).to_u64()
+            let key = kx | (ky << 20) | (kz << 40)
+            if same.lookup(key) is .Some(j) {
+                let x = find_root(mut up, i)
+                let y = find_root(mut up, j)
+                up[x.to_u64()] = y
+            } else {
+                same.insert(key, i)
+            }
+        }
+        for t in 0..count / 3 {
+            let x = find_root(mut up, m.index[first + t * 3])
+            for k in 1..3 {
+                let y = find_root(mut up, m.index[first + t * 3 + k])
+                if x != y { up[y.to_u64()] = x }
+            }
+        }
+        let bounds: Map<u32, Box3> = Map.new()
+        for t in first..first + count {
+            let i = m.index[t]
+            let r = find_root(mut up, i)
+            let o = i.to_u64() * VERTEX
+            let p = v3(m.verts[o].to_f64(), m.verts[o + 1].to_f64(), m.verts[o + 2].to_f64())
+            let b = bounds.lookup(r) ?? Box3 { lo: p, hi: p }
+            bounds.insert(r, Box3 {
+                lo: v3(std.f64.min(b.lo.x, p.x), std.f64.min(b.lo.y, p.y), std.f64.min(b.lo.z, p.z)),
+                hi: v3(std.f64.max(b.hi.x, p.x), std.f64.max(b.hi.y, p.y), std.f64.max(b.hi.z, p.z)),
+            })
+        }
+        for t in first..first + count {
+            let i = m.index[t]
+            let .Some(b) = bounds.lookup(find_root(mut up, i)) else { continue }
+            m.verts[i.to_u64() * VERTEX + 8] = seat_group(b, a, name).to_f32()
+        }
+    }
+}
+
+priv fn seat_group(b: Box3, a: Anchor, name: str) -> u64 {
+    let c = b.lo.lerp(b.hi, 0.5)
+    let x = c.x - a.hip.x
+    let y = c.y - a.hip.y
+    let side = std.f64.abs(std.f64.abs(c.z) - std.f64.abs(a.hip.z))
+    let size = b.hi.sub(b.lo)
+    // Rear seats sit further back; the dashboard and doors lie outside this box.
+    if side > 0.30 || x > 0.36 || size.z > 0.62 { return GROUP_BODY }
+    if x < -0.36 && !(y > 0.40 && x > -0.46) { return GROUP_BODY }
+    let group = if y > 0.41 || (name == "Chrome" && y > 0.3) { GROUP_REST } else if name == "Belt_Red" || name == "Trim" { if y > 0.05 { return GROUP_BODY } else { GROUP_BASE } } else if name == "Chrome" { return GROUP_BODY } else if size.y > size.x * 1.05 { GROUP_BACK } else { GROUP_BASE }
+    if c.z > 0.0 { group - GROUP_BASE + GROUP_PASSENGER } else { group }
+}
+
+/// Bends a car file's body so its cabin and outline match one car's figures.
+@derive(Copy)
+pub struct Fitting {
+    a: Anchor
+    axle_f: f64
+    axle_r: f64
+    nose: f64
+    tail: f64
+    header: f64
+    cowl: f64
+    lining: f64
+    ground: f64
+    wide: f64
+}
+
+pub fn fitting(car: Car, body: u64) -> Fitting {
+    let a = anchor(body)
+    let hip = rear_hip(car)
+    let lining = roof_y(car, false, hip.x - 170.0) * 0.001
+    let top = lining * (a.outer - a.floor) / (a.lining - a.floor)
+    let axle_f = 0.56
+    let over = car.length * 0.001 - car.wheelbase * 0.001
+    let share = (a.nose - a.axle_f) / (a.nose - a.axle_f + a.axle_r - a.tail)
+    Fitting {
+        a: a, axle_f: axle_f, axle_r: axle_f - car.wheelbase * 0.001,
+        nose: axle_f + over * share, tail: axle_f - car.wheelbase * 0.001 - over * (1.0 - share),
+        header: -car.header_back * 0.001, cowl: 0.20, lining: lining, ground: top - car.height * 0.001,
+        wide: car.width * 0.0005 / a.half,
+    }
+}
+
+priv fn along(x: f64, from: [f64; 5], to: [f64; 5]) -> f64 {
+    for i in 0..4 {
+        if x < from[i + 1] || i == 3 { return lerp(to[i], to[i + 1], (x - from[i]) / (from[i + 1] - from[i])) }
+    }
+    x
+}
+
+pub fn Fitting.place(f: Fitting, p: V3) -> V3 {
+    let a = f.a
+    let low = along(p.x, [a.tail, a.axle_r, a.heel, a.axle_f, a.nose], [f.tail, f.axle_r, 0.0, f.axle_f, f.nose])
+    let high = along(p.x, [a.tail, a.axle_r, a.header, a.cowl, a.nose], [f.tail, f.axle_r, f.header, f.cowl, f.nose])
+    let up = ease((p.y - a.belt + 0.10) / 0.28)
+    let y = if p.y < a.floor { f.ground * (1.0 - p.y / a.floor) } else { (p.y - a.floor) * f.lining / (a.lining - a.floor) }
+    v3(lerp(low, high, up), y, p.z * f.wide)
+}
+
+/// Vertices for the current car: the shell bent to fit, the moving pieces left for their bones.
+pub fn fit_body(m: Model, f: Fitting) -> Vec<f32> {
+    let out = m.verts.clone()
+    let n = m.verts.len() / VERTEX
+    for i in 0..n {
+        let o = i * VERTEX
+        if m.verts[o + 8] > 0.5 { continue }
+        let p = v3(m.verts[o].to_f64(), m.verts[o + 1].to_f64(), m.verts[o + 2].to_f64())
+        let q = f.place(p)
+        // Normals turn with the surface: move two nearby tangents and cross them.
+        let nn = v3(m.verts[o + 3].to_f64(), m.verts[o + 4].to_f64(), m.verts[o + 5].to_f64())
+        let side = (if std.f64.abs(nn.y) < 0.9 { nn.cross(v3(0.0, 1.0, 0.0)) } else { nn.cross(v3(1.0, 0.0, 0.0)) }).unit()
+        let s = f.place(p.add(side.scale(0.002))).sub(q)
+        let t = f.place(p.add(nn.cross(side).scale(0.002))).sub(q)
+        let k = s.cross(t).unit()
+        let vs = [q.x, q.y, q.z, k.x, k.y, k.z]
+        for j in 0..6 { out[o + j] = vs[j].to_f32() }
+    }
+    out
+}
+
+/// A bone that carries `a0` to `a`, turning the frame (d0, p0) onto (d, p) and scaling along and
+/// across it.
+pub fn carry(a0: V3, d0: V3, p0: V3, a: V3, d: V3, p: V3, long: f64, wide: f64) -> Frame {
+    let x0 = d0.unit()
+    let y0 = p0.sub(x0.scale(p0.dot(x0))).unit()
+    let z0 = x0.cross(y0)
+    let x = d.unit()
+    let y = p.sub(x.scale(p.dot(x))).unit()
+    let z = x.cross(y)
+    let turn = Frame {
+        o: v3(0.0, 0.0, 0.0),
+        ax: x.scale(long * x0.x).add(y.scale(wide * y0.x)).add(z.scale(wide * z0.x)),
+        ay: x.scale(long * x0.y).add(y.scale(wide * y0.y)).add(z.scale(wide * z0.y)),
+        az: x.scale(long * x0.z).add(y.scale(wide * y0.z)).add(z.scale(wide * z0.z)),
+    }
+    Frame { o: a.sub(turn.at(a0.x, a0.y, a0.z)), ..turn }
+}
+
+pub fn still() -> Frame { level(v3(0.0, 0.0, 0.0)) }
+
+priv fn m_of(p: V3) -> V3 { p.scale(0.001) }
+
+/// Where every moving piece of the car sits, in metres.
+pub fn car_bones(car: Car, s: Setup, p: Pose, f: Fitting) -> [Frame; 32] {
+    let bones: [Frame; 32] = [still(); 32]
+    let a = f.a
+    let fwd = v3(1.0, 0.0, 0.0)
+    for side in 0..2 {
+        let base = if side == 0 { GROUP_BASE } else { GROUP_PASSENGER }
+        let home = rear_hip(car)
+        let hip = m_of(if side == 0 { p.hip } else { v3(home.x + 110.0, home.y + 5.0, -home.z) })
+        let lean = rad(if side == 0 { s.recline } else { 24.0 })
+        let raised = if side == 0 { s.restraint } else { 25.0 }
+        let from = if side == 0 { a.hip } else { v3(a.hip.x, a.hip.y, -a.hip.z) }
+        // The modelled cushion stands taller than these cars allow, so press it toward the floor.
+        let squash = clamp((hip.y - 0.03) / (from.y - a.floor - 0.03), 0.4, 1.0)
+        let pitch = rad(5.0)
+        let long = car.cushion * 0.001 / 0.50
+        let ax = v3(std.f64.cos(pitch), std.f64.sin(pitch), 0.0).scale(long)
+        let ay = v3(-std.f64.sin(pitch), std.f64.cos(pitch), 0.0).scale(squash)
+        let at = hip.add(v3(0.0, -0.035, 0.0))
+        let seat = Frame { o: v3(0.0, 0.0, 0.0), ax: ax, ay: ay, az: v3(0.0, 0.0, 1.0) }
+        bones[base] = Frame { o: at.sub(seat.at(from.x, from.y, from.z)), ..seat }
+        // The backrest hinges behind and below the hip.
+        let hinge0 = from.add(v3(-0.13, -0.11, 0.0))
+        let hinge = hip.add(v3(-0.135, -0.105, 0.0))
+        let d0 = v3(-std.f64.sin(rad(19.0)), std.f64.cos(rad(19.0)), 0.0)
+        let d = v3(-std.f64.sin(lean), std.f64.cos(lean), 0.0)
+        bones[base + 1] = carry(hinge0, d0, fwd, hinge, d, fwd, 1.10, 1.0)
+        let lift = (car.restraint - RESTRAINT_TRAVEL + raised) * 0.001 - 0.735
+        bones[base + 2] = carry(hinge0, d0, fwd, hinge.add(d.scale(lift)), d, fwd, 1.0, 1.0)
+    }
+    // Steering wheel: the file tilts it 22 degrees.
+    let w0 = rad(22.0)
+    let k = car.wheel_diameter * 0.0005 / 0.20
+    bones[GROUP_WHEEL] = carry(a.wheel, v3(-std.f64.cos(w0), std.f64.sin(w0), 0.0), v3(std.f64.sin(w0), std.f64.cos(w0), 0.0), m_of(p.wheel.o), p.wheel.ax, p.wheel.ay, 1.0, k)
+    let tyre = if car.shape == 2.0 { 0.345 } else { 0.322 }
+    for i in 0..4 {
+        let x0 = if i < 2 { a.axle_f } else { a.axle_r }
+        let x = if i < 2 { f.axle_f } else { f.axle_r }
+        let hub0 = v3(x0, a.tyre, 0.0)
+        let hub = v3(x, f.ground + tyre, 0.0)
+        let g = tyre / a.tyre
+        bones[GROUP_TYRES + i] = Frame { o: v3(hub.x - hub0.x * g, hub.y - hub0.y * g, 0.0), ax: v3(g, 0.0, 0.0), ay: v3(0.0, g, 0.0), az: v3(0.0, 0.0, f.wide) }
+    }
+    bones
+}
+
+/// Joint positions of the human file at rest, looked up once.
+pub struct Skeleton {
+    at: Vec<V3>
+    names: Vec<str>
+}
+
+pub fn skeleton(m: Model) -> Skeleton {
+    let s = Skeleton { at: [], names: [] }
+    for j in m.joints {
+        s.at.push(j.at)
+        s.names.push(j.name.clone())
+    }
+    s
+}
+
+pub fn Skeleton.find(s: Skeleton, name: str) -> u64 {
+    for i in 0..s.names.len() { if s.names[i] == name { return i } }
+    0
+}
+
+/// The file has no finger joints. Give each hand two: knuckles and middle joints, so it can grip.
+pub const FINGERS: u64 = 24
+
+pub fn add_fingers(mut m: Model, s: Skeleton) {
+    let n = m.verts.len() / VERTEX
+    for side in 0..2 {
+        let hand = s.find(if side == 0 { "LeftHand" } else { "RightHand" })
+        let elbow = s.at[s.find(if side == 0 { "LeftForeArm" } else { "RightForeArm" })]
+        let wrist = s.at[hand]
+        let dir = wrist.sub(elbow).unit()
+        for i in 0..n {
+            let o = i * VERTEX
+            if m.verts[o + 8].to_u64() != hand || m.verts[o + 12] < 0.5 { continue }
+            let p = v3(m.verts[o].to_f64(), m.verts[o + 1].to_f64(), m.verts[o + 2].to_f64())
+            let t = p.sub(wrist).dot(dir)
+            let first = ease((t - 0.082) / 0.022)
+            let second = ease((t - 0.122) / 0.018)
+            if first <= 0.0 { continue }
+            let bone = FINGERS + side * 2
+            for (k, b, w) in [(0u64, hand, 1.0 - first), (1, bone, first - second), (2, bone + 1, second), (3, hand, 0.0)] {
+                m.verts[o + 8 + k] = b.to_f32()
+                m.verts[o + 12 + k] = w.to_f32()
+            }
+        }
+    }
+}
+
+/// Every bone of the driver, placed straight from the solver's joints.
+/// From inside, the head is folded away so it never blocks the view.
+pub fn driver_bones(sk: Skeleton, body: Body, s: Setup, p: Pose, inside: bool) -> [Frame; 32] {
+    let bones: [Frame; 32] = [still(); 32]
+    let fwd = v3(1.0, 0.0, 0.0)
+    let up = v3(0.0, 1.0, 0.0)
+    let size = body.stature * 0.001 / 1.78
+    let wide = size * (0.35 + 0.65 * body.build)
+    let hip0 = sk.at[sk.find("LeftUpLeg")].lerp(sk.at[sk.find("RightUpLeg")], 0.5)
+    let neck0 = sk.at[sk.find("LeftArm")].lerp(sk.at[sk.find("RightArm")], 0.5)
+    let hip = m_of(p.hip)
+    let neck = m_of(p.neck)
+    let spine0 = neck0.sub(hip0)
+    let spine = neck.sub(hip)
+    let long = spine.size() / spine0.size()
+    let back = v3(spine.y, -spine.x, 0.0).unit()
+    // The spine curves slightly forward at the shoulders, as people do in a car seat.
+    for name in ["Hips", "Spine02", "Spine01", "Spine", "LeftShoulder", "RightShoulder"] {
+        let i = sk.find(name)
+        let t = clamp(sk.at[i].sub(hip0).dot(spine0) / spine0.dot(spine0), -0.1, 1.05)
+        let on0 = hip0.lerp(neck0, t)
+        let bow = std.f64.sin(clamp(t, 0.0, 1.0) * std.f64.PI) * -0.018
+        let on = hip.lerp(neck, t).add(back.scale(bow))
+        let turn = spine.unit().add(back.scale(lerp(-0.10, 0.12, t)))
+        bones[i] = carry(on0, spine0, fwd, on, turn, back, long, wide)
+    }
+    // Head and neck: the crown lands where the headroom check measures.
+    let crown0 = v3(sk.at[sk.find("Head")].x, 1.78, 0.0)
+    let crown = m_of(p.crown)
+    let nod = v3(-std.f64.sin(rad(s.recline * 0.12)), std.f64.cos(rad(s.recline * 0.12)), 0.0)
+    let head0 = sk.at[sk.find("Head")]
+    let head = crown.sub(nod.scale((crown0.y - head0.y) * size))
+    for name in ["Head", "head_end", "headfront"] {
+        bones[sk.find(name)] = carry(head0, up, fwd, head, nod, fwd, size, size)
+    }
+    let n0 = sk.at[sk.find("neck")]
+    let nb = neck.add(spine.unit().scale((n0.y - neck0.y) * size)).add(back.scale(-0.012))
+    bones[sk.find("neck")] = carry(n0, head0.sub(n0), fwd, nb, head.sub(nb), fwd, head.sub(nb).size() / head0.sub(n0).size(), size)
+    if inside {
+        let gone = v3(0.0, 0.0, 0.0)
+        for name in ["Head", "head_end", "headfront", "neck"] {
+            bones[sk.find(name)] = Frame { o: neck.add(back.scale(-0.05)), ax: gone, ay: gone, az: gone }
+        }
+    }
+    for side in 0..2 {
+        let pre = if side == 0 { "Left" } else { "Right" }
+        let leg = if side == 0 { p.left } else { p.right }
+        let arm = if side == 0 { p.arm_l } else { p.arm_r }
+        let u0 = sk.at[sk.find("${pre}UpLeg")]
+        let k0 = sk.at[sk.find("${pre}Leg")]
+        let f0 = sk.at[sk.find("${pre}Foot")]
+        let h = m_of(leg.hip)
+        let k = m_of(leg.knee)
+        let a = m_of(leg.ankle)
+        let out = k.sub(h.lerp(a, 0.5))
+        bones[sk.find("${pre}UpLeg")] = carry(u0, k0.sub(u0), fwd, h, k.sub(h), out, k.sub(h).size() / k0.sub(u0).size(), wide)
+        bones[sk.find("${pre}Leg")] = carry(k0, f0.sub(k0), fwd, k, a.sub(k), out, a.sub(k).size() / f0.sub(k0).size(), size)
+        let sole = v3(-leg.toe.y, leg.toe.x, 0.0)
+        // The foot joint sits above the heel; line the sole up with the pedal.
+        let heel0 = v3(f0.x - 0.05, 0.0, f0.z)
+        let heel = m_of(leg.heel)
+        for name in ["Foot", "ToeBase"] {
+            bones[sk.find("$pre$name")] = carry(heel0, fwd, up, heel, leg.toe, sole, size, size)
+        }
+        let s0 = sk.at[sk.find("${pre}Arm")]
+        let e0 = sk.at[sk.find("${pre}ForeArm")]
+        let w0 = sk.at[sk.find("${pre}Hand")]
+        let sh = m_of(arm.shoulder)
+        let el = m_of(arm.elbow)
+        let wr = m_of(arm.wrist)
+        let bend_out = sh.lerp(wr, 0.5).sub(el)
+        bones[sk.find("${pre}Arm")] = carry(s0, e0.sub(s0), fwd, sh, el.sub(sh), bend_out, el.sub(sh).size() / e0.sub(s0).size(), wide)
+        bones[sk.find("${pre}ForeArm")] = carry(e0, w0.sub(e0), fwd, el, wr.sub(el), bend_out, wr.sub(el).size() / w0.sub(e0).size(), size)
+        // Palms face each other across the wheel; at rest they face the thighs.
+        let inward = v3(0.0, 0.0, if side == 0 { 1.0 } else { -1.0 })
+        let reach = p.wheel.ax.scale(-0.82).add(p.wheel.ay.scale(0.57)).unit()
+        let d0 = w0.sub(e0)
+        let hand = carry(w0, d0, inward, wr, reach, inward, size, size)
+        bones[sk.find("${pre}Hand")] = hand
+        // Curl the fingers around the rim.
+        let knuckle0 = w0.add(d0.unit().scale(0.088))
+        let middle0 = w0.add(d0.unit().scale(0.128))
+        let one = rad(62.0)
+        let two = rad(135.0)
+        let knuckle = hand.at(knuckle0.x, knuckle0.y, knuckle0.z)
+        let d1 = reach.scale(std.f64.cos(one)).add(inward.scale(std.f64.sin(one)))
+        let p1 = inward.scale(std.f64.cos(one)).sub(reach.scale(std.f64.sin(one)))
+        let middle = knuckle.add(d1.scale(0.040 * size))
+        let d2 = reach.scale(std.f64.cos(two)).add(inward.scale(std.f64.sin(two)))
+        let p2 = inward.scale(std.f64.cos(two)).sub(reach.scale(std.f64.sin(two)))
+        bones[FINGERS + side * 2] = carry(knuckle0, d0, inward, knuckle, d1, p1, size, size)
+        bones[FINGERS + side * 2 + 1] = carry(middle0, d0, inward, middle, d2, p2, size, size)
+    }
+    bones
+}

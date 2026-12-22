@@ -1,0 +1,24 @@
+namespace cartan
+
+test "a shared matchup preserves the roof that reverses the result" {
+    let body = body_read([2030.0f64, 954.0, 1.0])
+    let .Some(d) = read_duel("opel-adam,volvo-xc40-roof") else { assert false; return }
+    let a = result_card(d.left.fit(body), body, false)
+    let b = result_card(d.right.fit(body), body, false)
+    let steel = result_card(Entry { index: d.right.index, glass: false }.fit(body), body, false)
+    assert a.result.score > b.result.score && a.result.score < steel.result.score
+    let text = caption([a, b], body)
+    assert text.contains("Volvo XC40 + sunroof") && text.contains("203 cm")
+    assert read_duel("${d.left.key()},${d.right.key()}") == .Some(d)
+}
+
+test "same car with a different roof is valid, unknown roofs and duplicate entries are not" {
+    assert read_duel("passat-b5,passat-b5-roof").is_some()
+    for value in ["opel-adam-roof,volvo-xc40", "volvo-xc40,volvo-xc40", "passat-b5,unknown", "passat-b5", "a,b,c"] {
+        assert read_duel(value).is_none()
+    }
+}
+
+test "post intent preserves prime marks and nested query fields" {
+    assert query_value("6′8″ &?a=1,b+#") == "6%E2%80%B28%E2%80%B3%20%26%3Fa%3D1%2Cb%2B%23"
+}

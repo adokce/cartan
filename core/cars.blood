@@ -1,0 +1,235 @@
+namespace cartan
+
+/// One cabin, in millimetres. The first eight fields are published figures and the rest are package
+/// estimates, except where `car_info` says otherwise.
+@derive(Copy, Eq)
+pub struct Car {
+    length: f64
+    width: f64
+    height: f64
+    wheelbase: f64
+    /// SAE H61: hip point to headliner along a line 8 degrees rear of vertical, plus 102 mm.
+    headroom: f64
+    /// The same figure with a sunroof cassette, or 0 when no figure is published.
+    sunroof_headroom: f64
+    /// SAE L34: ankle pivot to the rearmost hip point, plus 254 mm.
+    legroom: f64
+    shoulder_room: f64
+    /// SAE H30: hip point above the heel point, seat fully down.
+    seat_height: f64
+    track: f64
+    lift: f64
+    cushion: f64
+    /// SAE L11 and H17: wheel centre behind and above the heel point, mid adjustment.
+    wheel_back: f64
+    wheel_up: f64
+    reach: f64
+    rake: f64
+    wheel_diameter: f64
+    /// Windscreen header, measured rearward from the heel point.
+    header_back: f64
+    /// 0 saloon or small hatchback, 1 estate, 2 SUV, 3 fastback.
+    shape: f64
+    /// 1 when the car commonly has a clutch pedal and a lever to reach.
+    manual: f64
+    /// Top of the raised head restraint above the hip point, along the backrest.
+    restraint: f64
+}
+
+pub const CAR_FIELDS: u64 = 21
+pub const CAR_COUNT: u32 = 14
+
+/// Text the site shows beside a cabin.
+@derive(std.Json)
+pub struct CarInfo {
+    id: str
+    make: str
+    name: str
+    years: str
+    kind: str
+    note: str
+    source: str
+    source_name: str
+    /// Column adjustment is a published figure too.
+    column_published: bool
+    /// Headroom, legroom and shoulder room are converted from magazine tests, not SAE figures.
+    cabin_converted: bool
+}
+
+pub fn car_at(i: u32) -> Car {
+    let base = Car {
+        length: 4703.0, width: 1740.0, height: 1462.0, wheelbase: 2703.0,
+        headroom: 1008.0, sunroof_headroom: 960.0, legroom: 1054.0, shoulder_room: 1417.0,
+        seat_height: 250.0, track: 240.0, lift: 55.0, cushion: 495.0,
+        wheel_back: 425.0, wheel_up: 632.0, reach: 50.0, rake: 28.0, wheel_diameter: 380.0,
+        header_back: 480.0, shape: 0.0, manual: 1.0, restraint: 830.0,
+    }
+    match i {
+        0 => base
+        1 => Car {
+            length: 4682.0, height: 1498.0, sunroof_headroom: 960.0, shape: 1.0, ..base
+        }
+        2 => Car {
+            length: 4767.0, width: 1832.0, height: 1456.0, wheelbase: 2791.0,
+            headroom: 989.0, sunroof_headroom: 0.0, legroom: 1045.0, shoulder_room: 1450.0,
+            seat_height: 255.0, track: 260.0, lift: 80.0, wheel_back: 420.0, wheel_up: 634.0,
+            reach: 60.0, rake: 50.0, wheel_diameter: 370.0, restraint: 850.0, ..base
+        }
+        3 => Car {
+            length: 4874.0, width: 1834.0, height: 1486.0, wheelbase: 2804.0,
+            headroom: 973.0, sunroof_headroom: 0.0, legroom: 1077.0, shoulder_room: 1448.0,
+            seat_height: 265.0, track: 260.0, wheel_back: 430.0, wheel_up: 642.0,
+            reach: 55.0, rake: 45.0, wheel_diameter: 373.0, manual: 0.0, restraint: 850.0, ..base
+        }
+        4 => Car {
+            length: 4710.0, width: 1804.0, height: 1465.0, wheelbase: 2756.0,
+            headroom: 998.0, sunroof_headroom: 998.0, legroom: 1082.0, shoulder_room: 1427.0,
+            seat_height: 265.0, track: 255.0, lift: 60.0, cushion: 510.0,
+            wheel_back: 435.0, wheel_up: 645.0, reach: 50.0, rake: 45.0, wheel_diameter: 382.0,
+            shape: 1.0, restraint: 860.0, ..base
+        }
+        5 => Car {
+            length: 4775.0, width: 1800.0, height: 1435.0, wheelbase: 2830.0,
+            headroom: 984.0, sunroof_headroom: 0.0, legroom: 1059.0, shoulder_room: 1443.0,
+            track: 250.0, wheel_back: 430.0, wheel_up: 628.0, reach: 45.0, rake: 35.0,
+            wheel_diameter: 385.0, ..base
+        }
+        6 => Car {
+            length: 4274.0, width: 1767.0, height: 1542.0, wheelbase: 2570.0,
+            headroom: 975.0, sunroof_headroom: 955.0, legroom: 1059.0, shoulder_room: 1359.0,
+            seat_height: 290.0, track: 230.0, lift: 60.0, cushion: 480.0,
+            wheel_back: 400.0, wheel_up: 655.0, reach: 50.0, rake: 45.0, wheel_diameter: 368.0,
+            header_back: 470.0, shape: 2.0, restraint: 840.0, ..base
+        }
+        7 => Car {
+            length: 4549.0, width: 1842.0, height: 1659.0, wheelbase: 2700.0,
+            headroom: 1008.0, sunroof_headroom: 0.0, legroom: 1041.0, shoulder_room: 1450.0,
+            seat_height: 315.0, lift: 65.0, wheel_back: 395.0, wheel_up: 672.0,
+            reach: 60.0, rake: 45.0, wheel_diameter: 370.0, header_back: 470.0, shape: 2.0,
+            manual: 0.0, restraint: 850.0, ..base
+        }
+        8 => Car {
+            length: 4854.0, width: 1880.0, height: 1496.0, wheelbase: 2949.0,
+            headroom: 1021.0, sunroof_headroom: 983.0, legroom: 1074.0, shoulder_room: 1471.0,
+            seat_height: 240.0, track: 270.0, wheel_back: 430.0, wheel_up: 630.0,
+            reach: 60.0, rake: 45.0, wheel_diameter: 368.0, header_back: 500.0, shape: 3.0,
+            manual: 0.0, restraint: 850.0, ..base
+        }
+        9 => Car {
+            length: 5022.0, width: 1961.0, height: 1430.0, wheelbase: 2959.0,
+            headroom: 1008.0, sunroof_headroom: 0.0, legroom: 1077.0, shoulder_room: 1483.0,
+            seat_height: 220.0, track: 270.0, wheel_back: 440.0, wheel_up: 612.0,
+            reach: 60.0, rake: 60.0, wheel_diameter: 370.0, header_back: 500.0, shape: 3.0,
+            manual: 0.0, restraint: 850.0, ..base
+        }
+        10 => Car {
+            length: 5390.0, width: 1951.0, height: 1544.0, wheelbase: 3215.0,
+            headroom: 1011.0, sunroof_headroom: 0.0, legroom: 1046.0, shoulder_room: 1549.0,
+            seat_height: 270.0, track: 265.0, lift: 75.0, cushion: 520.0,
+            wheel_back: 430.0, wheel_up: 650.0, reach: 60.0, rake: 50.0, wheel_diameter: 378.0,
+            manual: 0.0, restraint: 880.0, ..base
+        }
+        // auto motor und sport measures 1010 mm of front height here and 1015 in the XC40, whose SAE
+        // figure is 991, so 986. Width converts the same way. ADAC finds legroom for 1.90 m against
+        // 1.94 m in the XC40, whose SAE figure is 1040. Seat travel is the magazine's rear room range.
+        11 => Car {
+            length: 3698.0, width: 1720.0, height: 1484.0, wheelbase: 2311.0,
+            headroom: 986.0, sunroof_headroom: 0.0, legroom: 1020.0, shoulder_room: 1376.0,
+            seat_height: 265.0, track: 220.0, lift: 55.0, cushion: 485.0,
+            wheel_back: 410.0, wheel_up: 640.0, reach: 50.0, rake: 40.0, wheel_diameter: 370.0,
+            header_back: 465.0, restraint: 870.0, ..base
+        }
+        // Toyota gives the hip point 560 mm above the road in a 1480 mm car, and 50 mm less interior
+        // height with a sunroof. ADAC finds legroom for 1.90 m in the hatchback, 1.95 m in the estate.
+        12 => Car {
+            length: 4630.0, width: 1760.0, height: 1480.0, wheelbase: 2700.0,
+            headroom: 990.0, sunroof_headroom: 940.0, legroom: 1030.0, shoulder_room: 1425.0,
+            seat_height: 280.0, lift: 50.0, wheel_back: 415.0, wheel_up: 650.0,
+            reach: 40.0, rake: 35.0, wheel_diameter: 378.0, restraint: 800.0, ..base
+        }
+        _ => Car {
+            length: 4440.0, width: 1863.0, height: 1652.0, wheelbase: 2702.0,
+            headroom: 991.0, sunroof_headroom: 955.0, legroom: 1040.0, shoulder_room: 1440.0,
+            seat_height: 310.0, track: 260.0, lift: 65.0, cushion: 500.0,
+            wheel_back: 395.0, wheel_up: 670.0, reach: 60.0, rake: 45.0, wheel_diameter: 370.0,
+            header_back: 470.0, shape: 2.0, manual: 0.0, restraint: 835.0, ..base
+        }
+    }
+}
+
+priv fn info(id: str, make: str, name: str, years: str, kind: str, note: str, source: str, source_name: str) -> CarInfo {
+    CarInfo {
+        id: id.clone(), make: make.clone(), name: name.clone(), years: years.clone(), kind: kind.clone(),
+        note: note.clone(), source: source.clone(), source_name: source_name.clone(), column_published: false, cabin_converted: false,
+    }
+}
+
+pub fn car_info(i: u32) -> CarInfo {
+    let b5 = "https://specsizes.com/volkswagen/passat/2005"
+    match i {
+        0 => CarInfo { column_published: true, ..info("passat-b5", "Volkswagen", "Passat B5 saloon", "1996-2005", "Saloon", "A sunroof costs 48 mm of headroom. Wheel travel comes from Volkswagen's B5 training manual.", b5, "SpecSizes, 2005 Passat") }
+        1 => CarInfo { column_published: true, ..info("passat-b5-variant", "Volkswagen", "Passat B5 Variant", "1997-2005", "Estate", "Same front cabin as the saloon with a longer, flatter roof. The sunroof figure is the saloon's.", b5, "SpecSizes, 2005 Passat") }
+        2 => info("passat-b8", "Volkswagen", "Passat B8 saloon", "2014-2023", "Saloon", "The European Passat, which is a different car from the American one.", "https://automotyw.com/katalog-samochodow/volkswagen/passat/b8/limousine/dane-techniczne", "Automotyw, Passat B8")
+        3 => info("passat-us-2018", "Volkswagen", "Passat (US)", "2012-2019", "Saloon", "The longer North American Passat. Long legroom, lower roof.", "https://specsizes.com/volkswagen/passat/2018", "SpecSizes, 2018 Passat")
+        4 => info("volvo-v70-2005", "Volvo", "V70", "2000-2007", "Estate", "Volvo lists the same headroom with and without a sunroof.", "https://volvoclub.org.uk/tech/v70-05-specs.shtml", "Volvo Owners Club, 2005 V70")
+        5 => info("bmw-e39", "BMW", "5 Series E39", "1996-2003", "Saloon", "No separate sunroof figure found, so check a sunroof car in person.", "https://www.carspecs.us/cars/2003/bmw/5-series/39733", "CarSpecs, 2003 525i")
+        6 => info("mazda-cx3-2018", "Mazda", "CX-3", "2015-2021", "Small SUV", "Mazda lists 976 mm without a moonroof and 954 mm with one.", "https://news.mazdausa.com/download/2018-Mazda-CX-3-Spec-Deck.pdf", "Mazda, 2018 specification deck")
+        7 => info("mazda-cx5-2018", "Mazda", "CX-5", "2017-2024", "SUV", "You sit higher, which opens the knee angle.", "https://specsizes.com/mazda/cx-5/2018", "SpecSizes, 2018 CX-5")
+        8 => info("ioniq-6-2024", "Hyundai", "IONIQ 6", "2022-now", "Electric fastback", "Published legroom runs from 42.3 to 45.4 in. This uses the lower figure.", "https://gizmodriver.com/dimensions/2024-hyundai-ioniq-6", "GizmoDriver, 2024 IONIQ 6")
+        9 => info("tesla-model-s-2024", "Tesla", "Model S", "2021-now", "Electric liftback", "Fixed glass roof. Modelled with the round wheel.", "https://gizmodriver.com/dimensions/2024-tesla-model-s", "GizmoDriver, 2024 Model S")
+        10 => info("bmw-i7-2024", "BMW", "i7", "2022-now", "Electric saloon", "The widest cabin here. Fixed panoramic glass roof.", "https://www.caranddriver.com/bmw/i7-2024/specs", "Car and Driver, 2024 i7")
+        11 => CarInfo { cabin_converted: true, ..info("opel-adam", "Opel", "Adam", "2013-2019", "City car", "Opel publishes no cabin figures. A magazine that measured both cars found 1010 mm of front height here and 1015 mm in a Volvo XC40.", "https://www.auto-motor-und-sport.de/test/opel-adam-1-4/technische-daten/", "auto motor und sport, Adam 1.4") }
+        12 => CarInfo { cabin_converted: true, ..info("toyota-avensis-t25", "Toyota", "Avensis T25 saloon", "2003-2008", "Saloon", "Toyota publishes no headroom or legroom to the usual standard. It does say a sunroof takes 50 mm of height.", "https://media.toyota.co.uk/wp-content/uploads/sites/5/pdf/Avensis-Gen2-launch-pack-2003.pdf", "Toyota, 2003 press pack") }
+        _ => info("volvo-xc40", "Volvo", "XC40", "2018-now", "Small SUV", "The panoramic roof costs 36 mm of headroom.", "https://volvoclub.org.uk/pdf/xc40/xc40-2025-specs.pdf", "Volvo, 2025 XC40 specification")
+    }
+}
+
+pub fn car_read(a: [f64]) -> Car {
+    Car {
+        length: a[0], width: a[1], height: a[2], wheelbase: a[3], headroom: a[4], sunroof_headroom: a[5],
+        legroom: a[6], shoulder_room: a[7], seat_height: a[8], track: a[9], lift: a[10], cushion: a[11],
+        wheel_back: a[12], wheel_up: a[13], reach: a[14], rake: a[15], wheel_diameter: a[16],
+        header_back: a[17], shape: a[18], manual: a[19], restraint: a[20],
+    }
+}
+
+pub fn car_write(c: Car, mut a: [f64]) {
+    let v: [f64; 21] = [
+        c.length, c.width, c.height, c.wheelbase, c.headroom, c.sunroof_headroom, c.legroom,
+        c.shoulder_room, c.seat_height, c.track, c.lift, c.cushion, c.wheel_back, c.wheel_up,
+        c.reach, c.rake, c.wheel_diameter, c.header_back, c.shape, c.manual, c.restraint,
+    ]
+    for i in 0..CAR_FIELDS { a[i] = v[i] }
+}
+
+priv fn within(x: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if std.f64.is_finite(x) { clamp(x, lo, hi) } else { fallback }
+}
+
+/// Keeps hand-entered measurements inside what a passenger car can be.
+pub fn car_clean(c: Car) -> Car {
+    let d = car_at(0)
+    Car {
+        length: within(c.length, 3000.0, 6000.0, d.length),
+        width: within(c.width, 1400.0, 2200.0, d.width),
+        height: within(c.height, 1100.0, 2200.0, d.height),
+        wheelbase: within(c.wheelbase, 2000.0, 3600.0, d.wheelbase),
+        headroom: within(c.headroom, 800.0, 1250.0, d.headroom),
+        sunroof_headroom: if within(c.sunroof_headroom, 0.0, 1250.0, 0.0) < 800.0 { 0.0 } else { std.f64.min(c.sunroof_headroom, 1250.0) },
+        legroom: within(c.legroom, 850.0, 1300.0, d.legroom),
+        shoulder_room: within(c.shoulder_room, 1100.0, 1800.0, d.shoulder_room),
+        seat_height: within(c.seat_height, 130.0, 420.0, d.seat_height),
+        track: within(c.track, 100.0, 400.0, d.track),
+        lift: within(c.lift, 0.0, 120.0, d.lift),
+        cushion: within(c.cushion, 400.0, 620.0, d.cushion),
+        wheel_back: within(c.wheel_back, 250.0, 600.0, d.wheel_back),
+        wheel_up: within(c.wheel_up, 480.0, 850.0, d.wheel_up),
+        reach: within(c.reach, 0.0, 120.0, d.reach),
+        rake: within(c.rake, 0.0, 120.0, d.rake),
+        wheel_diameter: within(c.wheel_diameter, 300.0, 440.0, d.wheel_diameter),
+        header_back: within(c.header_back, 250.0, 750.0, d.header_back),
+        shape: within(c.shape, 0.0, 3.0, 0.0),
+        manual: within(c.manual, 0.0, 1.0, 0.0),
+        restraint: within(c.restraint, 700.0, 1000.0, d.restraint),
+    }
+}

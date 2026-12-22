@@ -1,0 +1,7 @@
+Package {
+    name: "cartan"
+    version: "2.0.0"
+    caps: []
+    ffi: Ffi { symbols: ["ct_*", "js_*"] }
+    deps: [Dep { name: "image", source: .Blood }]
+}

@@ -1,0 +1,98 @@
+namespace cartan
+
+priv fn tall() -> Body { Body { stature: 2030.0, inseam: 954.0, build: 1.0 } }
+
+priv fn stock(car: Car) -> Setup {
+    Setup { track: 0.0, lift: 0.0, recline: 25.0, reach: car.reach * 0.5, rake: car.rake, restraint: 80.0, foot: 0.0, sunroof: 0.0 }
+}
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+test "the cabin reproduces the published SAE headroom and legroom" {
+    for i in 0..CAR_COUNT {
+        let car = car_at(i)
+        let hip = rear_hip(car)
+        let up = car.headroom - 102.0
+        let x = hip.x - up * std.f64.sin(rad(8.0))
+        assert near(roof_y(car, false, x) - hip.y, up * std.f64.cos(rad(8.0)), 0.001)
+        let a = rad(pedal_angle(car))
+        let ankle = v3(50.0 * std.f64.cos(a) - 90.0 * std.f64.sin(a), 50.0 * std.f64.sin(a) + 90.0 * std.f64.cos(a), hip.z)
+        assert near(ankle.sub(hip).size() + 254.0, car.legroom, 0.001)
+    }
+}
+
+test "limb lengths survive the joint solver" {
+    let car = car_at(0)
+    let p = solve(car, tall(), stock(car))
+    assert near(p.right.hip.sub(p.right.knee).size(), 2030.0 * 0.245, 0.5)
+    assert near(p.right.knee.sub(p.right.ankle).size(), 2030.0 * 0.246, 0.5)
+    assert near(p.arm_l.shoulder.sub(p.arm_l.elbow).size(), 2030.0 * 0.177, 0.5)
+    assert near(p.arm_l.elbow.sub(p.arm_l.wrist).size(), 2030.0 * 0.146, 0.5)
+}
+
+test "headroom moves the right way" {
+    let car = car_at(0)
+    let s = stock(car)
+    let base = checks(car, tall(), s, solve(car, tall(), s))[0].value
+    let lifted = Setup { lift: 40.0, ..s }
+    let leaned = Setup { recline: 32.0, ..s }
+    let roofed = Setup { sunroof: 1.0, ..s }
+    let short = Body { stature: 1750.0, inseam: 822.0, build: 1.0 }
+    assert checks(car, tall(), lifted, solve(car, tall(), lifted))[0].value < base - 35.0
+    assert checks(car, tall(), leaned, solve(car, tall(), leaned))[0].value > base + 15.0
+    assert checks(car, tall(), roofed, solve(car, tall(), roofed))[0].value < base - 40.0
+    assert checks(car, short, s, solve(car, short, s))[0].value > base + 80.0
+}
+
+test "lowering the wheel makes the knees open further or lose room" {
+    let car = car_at(2)
+    let up = solve(car, tall(), stock(car))
+    let down = solve(car, tall(), Setup { rake: 0.0, ..stock(car) })
+    assert down.spread > up.spread || down.right.gap < up.right.gap
+    assert down.spread >= up.spread
+}
+
+test "the best setup never scores below the stock one and stays inside travel" {
+    for i in 0..CAR_COUNT {
+        let car = car_at(i)
+        for h in 0..5 {
+            let stature = 1500.0 + h.to_f64() * 180.0
+            let body = Body { stature: stature, inseam: default_inseam(stature), build: 1.0 }
+            let s = stock(car)
+            let b = best_setup(car, body, s)
+            assert score(checks(car, body, b, solve(car, body, b))) >= score(checks(car, body, s, solve(car, body, s))) - 0.5
+            assert b.track >= 0.0 && b.track <= car.track && b.lift >= 0.0 && b.lift <= car.lift
+            assert b.recline >= RECLINE_MIN && b.recline <= RECLINE_MAX && b.rake <= car.rake && b.reach <= car.reach
+        }
+    }
+}
+
+test "bad input falls back instead of spreading" {
+    let car = car_clean(Car { headroom: std.f64.NAN, legroom: 1000000.0, ..car_at(0) })
+    assert car.headroom == 1008.0 && car.legroom == 1300.0
+    let nan: [f64; 8] = [std.f64.NAN, std.f64.INFINITY, std.f64.NAN, -50.0, 9999.0, std.f64.NAN, 2.0, std.f64.NAN]
+    let s = setup_read(car, nan)
+    let b: [f64; 3] = [std.f64.NAN, 0.0, std.f64.INFINITY]
+    let body = body_read(b)
+    let cs = checks(car, body, s, solve(car, body, s))
+    for i in 0..CHECKS { assert std.f64.is_finite(cs[i].value) }
+    assert s.rake == car.rake && s.reach == 0.0
+}
+
+test "an automatic has no clutch pose" {
+    let auto = car_at(7)
+    let a: [f64; 8] = [0.0, 0.0, 25.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+    assert setup_read(auto, a).foot == 0.0
+    assert setup_read(car_at(0), a).foot == 2.0
+}
+
+
+test "a best setup survives a link unchanged" {
+    for i in 0..CAR_COUNT {
+        let car = car_at(i)
+        let body = body_read([2030.0f64, std.f64.NAN, 1.0])
+        let s = best_setup(car, body, stock(car))
+        assert body == body_exact(body) && s == setup_exact(s)
+        assert setup_read(car, [s.track, s.lift, s.recline, s.reach, s.rake, s.restraint, s.foot, s.sunroof]) == s
+    }
+}

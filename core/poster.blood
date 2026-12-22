@@ -1,0 +1,189 @@
+namespace cartan
+
+/// A listed car and roof, independent of the setup being adjusted in the main view.
+@derive(Copy, Eq)
+pub struct Entry {
+    index: u32
+    glass: bool
+}
+
+pub fn Entry.key(e: Entry) -> str {
+    let id = car_info(e.index).id
+    if e.glass { "$id-roof" } else { id }
+}
+
+pub fn entry_for(key: str) -> Option<Entry> {
+    for i in 0..CAR_COUNT {
+        let id = car_info(i).id
+        if key == id { return .Some(Entry { index: i, glass: false }) }
+        if key == "$id-roof" && car_at(i).sunroof_headroom > 0.0 { return .Some(Entry { index: i, glass: true }) }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+pub struct Duel {
+    left: Entry
+    right: Entry
+}
+
+pub fn read_duel(value: str) -> Option<Duel> {
+    let keys = value.split(",")
+    if keys.len() != 2 { return .None }
+    let .Some(a) = entry_for(keys[0]) else { return .None }
+    let .Some(b) = entry_for(keys[1]) else { return .None }
+    if a == b { return .None }
+    .Some(Duel { left: a, right: b })
+}
+
+pub fn options_for(selected: Entry, other: Entry) -> str {
+    let html = ""
+    for i in 0..CAR_COUNT {
+        let c = car_info(i)
+        for glass in [false, true] {
+            if glass && car_at(i).sunroof_headroom == 0.0 { continue }
+            let e = Entry { index: i, glass: glass }
+            let state = if e == selected { " selected" } else if e == other { " disabled" } else { "" }
+            let roof = if glass { " + sunroof" } else { "" }
+            html.push("<option value='${e.key()}'$state>${c.make} ${c.name}$roof</option>")
+        }
+    }
+    html
+}
+
+/// The renderer and the score always consume the very same setup.
+@derive(Copy)
+pub struct Subject {
+    index: u32
+    car: Car
+    setup: Setup
+}
+
+pub fn Entry.fit(e: Entry, driver: Body) -> Subject {
+    let car = car_at(e.index)
+    let seed = setup_read(car, [0.0f64, 0.0, 24.0, 0.0, 0.0, 0.0, 0.0, if e.glass { 1.0 } else { 0.0 }])
+    Subject { index: e.index, car: car, setup: best_setup(car, driver, seed) }
+}
+
+pub struct ResultCard {
+    subject: Subject
+    name: str
+    detail: str
+    result: Report
+}
+
+pub fn result_card(s: Subject, driver: Body, inches: bool) -> ResultCard {
+    let c = car_info(s.index)
+    let detail = if s.setup.sunroof == 1.0 { "With sunroof" } else if s.car.sunroof_headroom > 0.0 { "Without sunroof" } else { "Standard cabin" }
+    if s.car != car_at(s.index) { detail.push(" · Custom measurements") }
+    if s.setup.foot == 1.0 { detail.push(" · Braking") }
+    if s.setup.foot == 2.0 { detail.push(" · Clutch down") }
+    ResultCard { subject: s, name: "${c.make} ${c.name}", detail: move detail, result: report(s.car, driver, s.setup, inches) }
+}
+
+pub fn driver_size(body: Body) -> str {
+    let cm = std.f64.round(body.stature / 10.0).to_u64()
+    let inch = std.f64.round(body.stature / 25.4).to_u64()
+    "$cm cm (${inch / 12}′${inch % 12}″)"
+}
+
+priv fn score_line(card: ResultCard) -> str {
+    let roof = if card.subject.setup.sunroof == 1.0 { " + sunroof" } else { "" }
+    "${card.name}$roof: ${card.result.score}/100"
+}
+
+pub fn caption(cards: Vec<ResultCard>, driver: Body) -> str {
+    let size = driver_size(driver)
+    let text = if cards.len() == 2 {
+        "Which car fits a $size driver better? ${score_line(cards[0])} vs ${score_line(cards[1])}. Both seats optimized."
+    } else {
+        let a = cards[0]
+        "A $size driver in the ${a.name}. ${a.detail}. Fit: ${a.result.score}/100. Head to roof: ${a.result.findings[0].value}."
+    }
+    text.push(" Cartan estimates the fit in 3D with Blood and WebAssembly.")
+    text
+}
+
+/// Encode UTF-8 bytes, including the query delimiters of a nested setup link.
+pub fn query_value(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37)
+            out.push_byte(hex.byte(b.to_u64() / 16))
+            out.push_byte(hex.byte(b.to_u64() % 16))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Both cutaways use one scale and the same floor line, not two zoom-to-fit shots.
+pub fn print_camera(s: Subject, span: f64, pair: bool) -> Camera {
+    let fit = fitting(s.car, body_of(s.index))
+    let width = if pair { 800.0 } else { 1080.0 }
+    let height = if pair { 412.0 } else { 650.0 }
+    let distance = span * 0.5 / std.f64.tan(rad(10.0)) * height / width
+    let centre = v3((fit.nose + fit.tail) * 500.0, fit.ground * 1000.0 + span * height / width * 0.29, -250.0)
+    Camera { seated: false, yaw: -90.0, pitch: 3.0, distance: distance, target: centre, fov: 20.0, width: width, height: height }
+}
+
+const PAPER: str = "#080e20"
+const WHITE: str = "#f4f6ff"
+const MUTED: str = "#b4c3e3"
+const GOLD: str = "#ffce57"
+
+priv fn rect(ctx: u32, color: str, x: f64, y: f64, width: f64, height: f64) needs { Js } {
+    Js.ink(ctx, color)
+    Js.block(ctx, x, y, width, height)
+}
+
+priv fn type_at(ctx: u32, text: str, color: str, size: u64, x: f64, y: f64, width: f64) needs { Js } {
+    let face = if size >= 40 { "'Barlow Condensed'" } else { "Barlow" }
+    Js.font(ctx, "600 ${size}px $face, sans-serif")
+    Js.ink(ctx, color)
+    Js.label(ctx, text, x, y, width)
+}
+
+pub fn print_title(ctx: u32, driver: Body, pair: bool) needs { Js } {
+    rect(ctx, PAPER, 0.0, 0.0, 1600.0, 900.0)
+    let title = if pair { "Which fits a ${driver_size(driver)} driver?" } else { "Will a ${driver_size(driver)} driver fit?" }
+    type_at(ctx, title, WHITE, 82, 44.0, 89.0, 1150.0)
+    type_at(ctx, "CARTAN", GOLD, 64, 1370.0, 84.0, 200.0)
+    rect(ctx, "#3148c8", 0.0, 124.0, 1600.0, 6.0)
+    rect(ctx, "#344269", 0.0, 834.0, 1600.0, 2.0)
+    type_at(ctx, "Built in Blood  /  WebAssembly", WHITE, 27, 44.0, 878.0, 400.0)
+    type_at(ctx, "Fit estimates · Illustrative bodies adapted from vinish.dev (CC BY 4.0)", MUTED, 24, 793.0, 878.0, 766.0)
+}
+
+pub fn print_result(ctx: u32, card: ResultCard, x: f64, pair: bool) needs { Js } {
+    let r = card.result
+    let tone = ["#63dba6", GOLD, "#ff8172"][r.level].clone()
+    if pair {
+        type_at(ctx, card.name, WHITE, 60, x + 44.0, 203.0, 695.0)
+        type_at(ctx, card.detail, MUTED, 29, x + 46.0, 245.0, 695.0)
+        type_at(ctx, "${r.score}", tone, 127, x + 40.0, 746.0, 143.0)
+        type_at(ctx, "/100", MUTED, 36, x + 172.0, 742.0, 90.0)
+        type_at(ctx, r.verdict, WHITE, 44, x + 292.0, 718.0, 461.0)
+        type_at(ctx, "Head to roof: ${r.findings[0].value}", MUTED, 30, x + 294.0, 761.0, 460.0)
+        rect(ctx, "#283553", x + 44.0, 788.0, 712.0, 10.0)
+        rect(ctx, tone, x + 44.0, 788.0, r.score.to_f64() * 7.12, 10.0)
+        if x > 0.0 { rect(ctx, "#344269", x - 1.0, 130.0, 2.0, 675.0) }
+    } else {
+        type_at(ctx, card.name, WHITE, 65, 44.0, 219.0, 955.0)
+        type_at(ctx, card.detail, MUTED, 31, 46.0, 266.0, 950.0)
+        type_at(ctx, "${r.score}", tone, 173, 1120.0, 335.0, 209.0)
+        type_at(ctx, "/100", MUTED, 49, 1335.0, 332.0, 133.0)
+        type_at(ctx, r.verdict, WHITE, 48, 1124.0, 400.0, 427.0)
+        for i in 0..3 {
+            let f = r.findings[i]
+            let y = 483.0 + i.to_f64() * 103.0
+            rect(ctx, "#344269", 1125.0, y - 35.0, 427.0, 2.0)
+            type_at(ctx, f.name, MUTED, 29, 1125.0, y, 422.0)
+            type_at(ctx, f.value, WHITE, 46, 1125.0, y + 48.0, 422.0)
+        }
+    }
+}

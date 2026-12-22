@@ -1,0 +1,157 @@
+namespace cartan
+
+/// Small generated shapes: the levers you can grab and the measuring lines. Same vertex layout as
+/// the loaded models.
+pub struct Mesh {
+    verts: Vec<f32>
+    index: Vec<u32>
+    parts: Vec<Mark>
+}
+
+/// A run of indices that belongs to one part. Part 0 is a measuring line.
+@derive(Copy)
+pub struct Mark {
+    part: u64
+    first: u64
+    count: u64
+}
+
+/// A closed surface over u, v in 0..1, positions in millimetres. Normals come from the faces.
+priv fn grid(mut m: Mesh, nu: u64, nv: u64, f: (f64, f64) -> V3) {
+    let base = m.verts.len() / VERTEX
+    let pts: Vec<V3> = Vec.with_capacity<V3>(nu * (nv + 1))
+    let normals: Vec<V3> = Vec.with_capacity<V3>(nu * (nv + 1))
+    for j in 0..nv + 1 {
+        for i in 0..nu {
+            pts.push(f(i.to_f64() / nu.to_f64(), j.to_f64() / nv.to_f64()))
+            normals.push(v3(0.0, 0.0, 0.0))
+        }
+    }
+    for j in 0..nv {
+        for i in 0..nu {
+            let a = j * nu + i
+            let b = j * nu + (i + 1) % nu
+            let c = a + nu
+            let d = b + nu
+            let n = pts[d].sub(pts[a]).cross(pts[c].sub(pts[b]))
+            for q in [a, b, c, d] { normals[q] = normals[q].add(n) }
+            for q in [a, b, d, a, d, c] { m.index.push((base + q).to_u32()) }
+        }
+    }
+    for i in 0..pts.len() {
+        let p = pts[i].scale(0.001)
+        let n = normals[i].unit()
+        for x in [p.x, p.y, p.z, n.x, n.y, n.z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { m.verts.push(x.to_f32()) }
+    }
+}
+
+/// A rounded rod from `a` to `b`.
+priv fn rod(mut m: Mesh, a: V3, b: V3, ra: f64, rb: f64) {
+    let d = b.sub(a).unit()
+    let side = (if std.f64.abs(d.y) < 0.9 { d.cross(v3(0.0, 1.0, 0.0)) } else { d.cross(v3(1.0, 0.0, 0.0)) }).unit()
+    let up = side.cross(d)
+    grid(mut m, 14, 9, { u, v =>
+        let t = std.f64.TAU * u
+        let around = side.scale(std.f64.cos(t)).add(up.scale(std.f64.sin(t)))
+        if v < 0.5 {
+            let h = (1.0 - v / 0.4444) * std.f64.HALF_PI
+            a.sub(d.scale(ra * std.f64.sin(h))).add(around.scale(ra * std.f64.cos(h)))
+        } else {
+            let h = (v - 0.5556) / 0.4444 * std.f64.HALF_PI
+            b.add(d.scale(rb * std.f64.sin(h))).add(around.scale(rb * std.f64.cos(h)))
+        }
+    })
+}
+
+priv fn hoop(mut m: Mesh, fr: Frame, radius: f64, thick: f64) {
+    grid(mut m, 28, 10, { u, v =>
+        let t = std.f64.TAU * u
+        let w = std.f64.TAU * v
+        let r = radius + thick * std.f64.cos(w)
+        fr.at(thick * std.f64.sin(w), r * std.f64.sin(t), r * std.f64.cos(t))
+    })
+}
+
+priv fn mark(mut m: Mesh, part: u64, first: u64) {
+    m.parts.push(Mark { part: part, first: first, count: m.index.len() - first })
+}
+
+/// The three seat levers and the column release, where a hand finds them.
+pub fn levers(car: Car, s: Setup, p: Pose) -> Mesh {
+    let m = Mesh { verts: [], index: [], parts: [] }
+    let hip = p.hip
+    let door = hip.z - 262.0
+    let low = std.f64.max(hip.y - 175.0, 45.0)
+    let from: u64 = 0
+    let front = hip.x + car.cushion - 125.0
+    rod(mut m, v3(front, low - 5.0, hip.z - 125.0), v3(front, low - 5.0, hip.z + 125.0), 10.0, 10.0)
+    for side in [-125.0f64, 125.0] { rod(mut m, v3(front, low - 5.0, hip.z + side), v3(front - 120.0, low - 10.0, hip.z + side), 8.0, 8.0) }
+    mark(mut m, PART_BAR, from)
+    from = m.index.len()
+    let swing = level(v3(hip.x + 10.0, low, door)).pitched(s.lift * 0.35 - 6.0)
+    rod(mut m, swing.o, swing.at(190.0, 0.0, -4.0), 13.0, 11.0)
+    mark(mut m, PART_PUMP, from)
+    from = m.index.len()
+    let knob = Frame { o: v3(hip.x - 135.0, hip.y - 95.0, door - 4.0), ax: v3(0.0, 0.0, -1.0), ay: v3(0.0, 1.0, 0.0), az: v3(1.0, 0.0, 0.0) }
+    let a = rad(s.recline * 4.0)
+    hoop(mut m, knob, 36.0, 9.0)
+    for i in 0..3 {
+        let t = a + std.f64.TAU * i.to_f64() / 3.0
+        rod(mut m, knob.o, knob.at(0.0, 34.0 * std.f64.sin(t), 34.0 * std.f64.cos(t)), 8.0, 6.0)
+    }
+    mark(mut m, PART_KNOB, from)
+    from = m.index.len()
+    rod(mut m, p.wheel.at(-150.0, -55.0, -30.0), p.wheel.at(-95.0, -95.0, -42.0), 9.0, 11.0)
+    mark(mut m, PART_COLUMN, from)
+    m
+}
+
+/// Head-to-roof and knee-to-wheel measuring lines.
+pub fn gauges(mut m: Mesh, p: Pose) {
+    let from = m.index.len()
+    let leg = if p.left.gap < p.right.gap { p.left } else { p.right }
+    for (a, b) in [(p.crown, p.roof_above), (leg.on_leg, leg.on_rim)] {
+        rod(mut m, a, b, 2.6, 2.6)
+        for q in [a, b] { rod(mut m, q.sub(v3(0.0, 0.0, 22.0)), q.add(v3(0.0, 0.0, 22.0)), 2.6, 2.6) }
+    }
+    mark(mut m, 0, from)
+}
+
+/// Which part a ray hits, tested against simple shapes around each one. Small levers win.
+pub fn part_under(car: Car, s: Setup, p: Pose, eye: V3, dir: V3, slack: f64) -> u64 {
+    let a = rad(s.recline)
+    let up = v3(-std.f64.sin(a), std.f64.cos(a), 0.0)
+    let low = std.f64.max(p.hip.y - 175.0, 45.0)
+    let door = p.hip.z - 262.0
+    let front = p.hip.x + car.cushion - 125.0
+    let r = car.wheel_diameter * 0.5
+    let shapes: [(u64, V3, V3, f64); 11] = [
+        (PART_PUMP, v3(p.hip.x + 10.0, low, door), v3(p.hip.x + 200.0, low, door), 22.0),
+        (PART_KNOB, v3(p.hip.x - 135.0, p.hip.y - 95.0, door), v3(p.hip.x - 134.0, p.hip.y - 95.0, door), 48.0),
+        (PART_BAR, v3(front, low - 5.0, p.hip.z - 125.0), v3(front, low - 5.0, p.hip.z + 125.0), 24.0),
+        (PART_COLUMN, p.wheel.at(-150.0, -55.0, -30.0), p.wheel.at(-95.0, -95.0, -42.0), 20.0),
+        (PART_WHEEL, p.wheel.at(0.0, r, 0.0), p.wheel.at(0.0, r * 0.2, -r * 0.9), 55.0),
+        (PART_WHEEL, p.wheel.at(0.0, -r, 0.0), p.wheel.at(0.0, -r * 0.2, -r * 0.9), 50.0),
+        (PART_WHEEL, p.wheel.at(0.0, r, 0.0), p.wheel.at(0.0, -r, 0.0), 45.0),
+        (PART_RESTRAINT, p.hip.add(up.scale(car.restraint - 160.0 + s.restraint - 80.0)), p.hip.add(up.scale(car.restraint - 60.0 + s.restraint - 80.0)), 85.0),
+        (PART_BACK, p.hip.add(up.scale(60.0)).add(v3(-60.0, 0.0, 0.0)), p.hip.add(up.scale(560.0)).add(v3(-60.0, 0.0, 0.0)), 150.0),
+        (PART_SEAT, p.hip.add(v3(-60.0, -110.0, 0.0)), p.hip.add(v3(car.cushion - 190.0, -90.0, 0.0)), 85.0),
+        (0, eye, eye, 0.0),
+    ]
+    for (part, from, to, radius) in shapes {
+        if part == 0 { break }
+        if ray_gap(eye, dir, from, to) < radius + slack { return part }
+    }
+    0
+}
+
+/// Smallest distance between a ray and a segment, found by sampling the segment.
+priv fn ray_gap(eye: V3, dir: V3, a: V3, b: V3) -> f64 {
+    let best = 1000000.0
+    for i in 0..13 {
+        let q = a.lerp(b, i.to_f64() / 12.0)
+        let t = q.sub(eye).dot(dir)
+        if t > 0.0 { best = std.f64.min(best, q.sub(eye.add(dir.scale(t))).size()) }
+    }
+    best
+}

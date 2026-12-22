@@ -1,0 +1,349 @@
+namespace cartan
+
+pub struct BadModel { why: str }
+
+/// Vertex layout: position 3, normal 3, texture 2, bones 4, weights 4.
+pub const VERTEX: u64 = 16
+
+@derive(Copy)
+pub struct Rgb { r: f64, g: f64, b: f64 }
+
+pub fn rgb(r: f64, g: f64, b: f64) -> Rgb { Rgb { r: r, g: g, b: b } }
+
+/// A glTF metallic-roughness material. Texture fields index the model's images, plus one; 0 is none.
+pub struct Material {
+    name: str
+    color: Rgb
+    alpha: f64
+    metal: f64
+    rough: f64
+    coat: f64
+    glow: Rgb
+    base: u64
+    bump: u64
+    surface: u64
+    light: u64
+    see_through: bool
+    cut: bool
+}
+
+pub struct Prim {
+    first: u64
+    count: u64
+    material: u64
+    /// Index of the glTF node, so wheels and the steering wheel can move on their own.
+    node: str
+}
+
+pub struct Model {
+    verts: Vec<f32>
+    index: Vec<u32>
+    prims: Vec<Prim>
+    materials: Vec<Material>
+    images: Vec<image.Image>
+    /// Which images hold colour rather than data.
+    colour: Vec<bool>
+    /// Bind position of each skin joint, by name.
+    joints: Vec<Joint>
+}
+
+pub struct Joint {
+    name: str
+    at: V3
+}
+
+priv fn num(v: std.json.Value, key: str, other: f64) -> f64 {
+    if v.get_view(key) is .Some(x) { x.as_f64() ?? other } else { other }
+}
+
+priv fn int(v: std.json.Value, key: str, other: u64) -> u64 {
+    if v.get_view(key) is .Some(x) { x.as_u64() ?? other } else { other }
+}
+
+priv fn word(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn triple(v: std.json.Value, key: str, other: Rgb) -> Rgb {
+    let .Some(a) = v.get_view(key) else { return other }
+    let at = [other.r, other.g, other.b]
+    for i in 0..3 {
+        if a.at_view(i) is .Some(x) { at[i] = x.as_f64() ?? at[i] }
+    }
+    rgb(at[0], at[1], at[2])
+}
+
+/// Where one accessor's numbers live in the binary chunk.
+@derive(Copy)
+priv struct Span {
+    at: u64
+    stride: u64
+    count: u64
+    kind: u64
+}
+
+priv fn span(doc: std.json.Value, which: u64, width: u64) -> Span fails { BadModel } {
+    let .Some(all) = doc.get_view("accessors") else { fail BadModel { why: "no accessors" } }
+    let .Some(a) = all.at_view(which) else { fail BadModel { why: "missing accessor" } }
+    let .Some(views) = doc.get_view("bufferViews") else { fail BadModel { why: "no views" } }
+    let .Some(v) = views.at_view(int(a, "bufferView", 0)) else { fail BadModel { why: "missing view" } }
+    let kind = int(a, "componentType", 5126)
+    let size: u64 = match kind {
+        5120 | 5121 => 1
+        5122 | 5123 => 2
+        _ => 4
+    }
+    let packed = size * width
+    Span {
+        at: int(v, "byteOffset", 0) + int(a, "byteOffset", 0),
+        stride: int(v, "byteStride", packed), count: int(a, "count", 0), kind: kind,
+    }
+}
+
+priv fn f32_at(b: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(b, at)) }
+
+priv fn u16_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) }
+
+priv fn number_at(b: [u8], s: Span, i: u64, k: u64) -> u32 {
+    let at = s.at + i * s.stride
+    match s.kind {
+        5121 => b[at + k].to_u32()
+        5123 => u16_at(b, at + k * 2)
+        _ => std.bytes.load_u32_le(b, at + k * 4)
+    }
+}
+
+/// A node's own rotation and offset; the car files use no scale.
+@derive(Copy)
+priv struct Place {
+    q: [f64; 4]
+    t: V3
+}
+
+priv fn Place.turn(p: Place, v: V3) -> V3 {
+    let u = v3(p.q[0], p.q[1], p.q[2])
+    let c = u.cross(v).scale(2.0)
+    v.add(c.scale(p.q[3])).add(u.cross(c))
+}
+
+priv fn material(doc: std.json.Value, m: std.json.Value) -> Material {
+    let blank = std.json.Value.from_u64(0)
+    let pbr = m.get_view("pbrMetallicRoughness") ?? blank
+    let alpha = 1.0
+    if pbr.get_view("baseColorFactor") is .Some(c) {
+        if c.at_view(3) is .Some(a) { alpha = a.as_f64() ?? 1.0 }
+    }
+    let coat = 0.0
+    if m.get_view("extensions") is .Some(e) {
+        if e.get_view("KHR_materials_clearcoat") is .Some(k) { coat = num(k, "clearcoatFactor", 0.0) }
+    }
+    let mode = word(m, "alphaMode")
+    Material {
+        name: word(m, "name"), color: triple(pbr, "baseColorFactor", rgb(1.0, 1.0, 1.0)), alpha: alpha,
+        metal: num(pbr, "metallicFactor", 1.0), rough: num(pbr, "roughnessFactor", 1.0), coat: coat,
+        glow: triple(m, "emissiveFactor", rgb(0.0, 0.0, 0.0)),
+        base: picture(doc, pbr, "baseColorTexture"), bump: picture(doc, m, "normalTexture"),
+        surface: picture(doc, pbr, "metallicRoughnessTexture"), light: picture(doc, m, "emissiveTexture"),
+        see_through: mode == "BLEND", cut: mode == "MASK",
+    }
+}
+
+/// A material names a texture, which in turn names an image.
+priv fn picture(doc: std.json.Value, v: std.json.Value, key: str) -> u64 {
+    let .Some(t) = v.get_view(key) else { return 0 }
+    let .Some(all) = doc.get_view("textures") else { return 0 }
+    let .Some(one) = all.at_view(int(t, "index", 0)) else { return 0 }
+    int(one, "source", 0) + 1
+}
+
+/// Reads a binary glTF file into this app's axes: x forward, y up, z to the passenger side.
+/// The files face +z with +x to the left, so (x, y, z) becomes (z, y, -x).
+pub fn read_model(file: [u8]) -> Model fails { BadModel } {
+    if file.len() < 28 || std.bytes.load_u32_le(file, 0) != 0x46546C67 { fail BadModel { why: "not a GLB file" } }
+    let json_len = std.bytes.load_u32_le(file, 12).to_u64()
+    if 28 + json_len > file.len() { fail BadModel { why: "truncated" } }
+    let doc = std.json.Value.parse_bytes(file[20..20 + json_len]) catch { std.json.Bad { .. } => fail BadModel { why: "bad JSON" } }
+    let bin: [u8] = file[28 + json_len..]
+    let out = Model { verts: [], index: [], prims: [], materials: [], images: [], colour: [], joints: [] }
+    if doc.get_view("materials") is .Some(ms) {
+        for i in 0..ms.len() { if ms.at_view(i) is .Some(m) { out.materials.push(material(doc, m)) } }
+    }
+    if doc.get_view("images") is .Some(pics) {
+        for i in 0..pics.len() {
+            let .Some(p) = pics.at_view(i) else { continue }
+            let .Some(views) = doc.get_view("bufferViews") else { fail BadModel { why: "no views" } }
+            let .Some(v) = views.at_view(int(p, "bufferView", 0)) else { fail BadModel { why: "missing image" } }
+            let from = int(v, "byteOffset", 0)
+            let pic = image.decode(bin[from..from + int(v, "byteLength", 0)], image.Caps.default()) catch { _ => fail BadModel { why: "bad image" } }
+            out.images.push(move pic)
+            out.colour.push(false)
+        }
+    }
+    for i in 0..out.materials.len() {
+        for t in [out.materials[i].base, out.materials[i].light] {
+            if t > 0 && t <= out.colour.len() { out.colour[t - 1] = true }
+        }
+    }
+    let .Some(nodes) = doc.get_view("nodes") else { fail BadModel { why: "no nodes" } }
+    let .Some(meshes) = doc.get_view("meshes") else { fail BadModel { why: "no meshes" } }
+    for n in 0..nodes.len() {
+        let .Some(node) = nodes.at_view(n) else { continue }
+        if !(node.get_view("mesh") is .Some(_)) { continue }
+        let .Some(mesh) = meshes.at_view(int(node, "mesh", 0)) else { fail BadModel { why: "missing mesh" } }
+        let skinned = node.get_view("skin") is .Some(_)
+        let move_to = triple(node, "translation", rgb(0.0, 0.0, 0.0))
+        let place = Place { q: [0.0, 0.0, 0.0, 1.0], t: v3(move_to.r, move_to.g, move_to.b) }
+        if node.get_view("rotation") is .Some(r) {
+            for k in 0..4 { if r.at_view(k) is .Some(x) { place.q[k] = x.as_f64() ?? 0.0 } }
+        }
+        let .Some(prims) = mesh.get_view("primitives") else { continue }
+        for q in 0..prims.len() {
+            let .Some(p) = prims.at_view(q) else { continue }
+            let .Some(a) = p.get_view("attributes") else { continue }
+            let pos = span(doc, int(a, "POSITION", 0), 3)?
+            let nor = span(doc, int(a, "NORMAL", 0), 3)?
+            let has_uv = a.get_view("TEXCOORD_0") is .Some(_)
+            let uv = if has_uv { span(doc, int(a, "TEXCOORD_0", 0), 2)? } else { pos }
+            let bones = if skinned { span(doc, int(a, "JOINTS_0", 0), 4)? } else { pos }
+            let weights = if skinned { span(doc, int(a, "WEIGHTS_0", 0), 4)? } else { pos }
+            let base = (out.verts.len() / VERTEX).to_u32()
+            for i in 0..pos.count {
+                let o = pos.at + i * pos.stride
+                let v = v3(f32_at(bin, o).to_f64(), f32_at(bin, o + 4).to_f64(), f32_at(bin, o + 8).to_f64())
+                let m = nor.at + i * nor.stride
+                let w = v3(f32_at(bin, m).to_f64(), f32_at(bin, m + 4).to_f64(), f32_at(bin, m + 8).to_f64())
+                let at = place.turn(v).add(place.t)
+                let to = place.turn(w)
+                for x in [at.z, at.y, -at.x, to.z, to.y, -to.x] { out.verts.push(x.to_f32()) }
+                if has_uv {
+                    let t = uv.at + i * uv.stride
+                    out.verts.push(f32_at(bin, t))
+                    out.verts.push(f32_at(bin, t + 4))
+                } else {
+                    out.verts.push(0.0)
+                    out.verts.push(0.0)
+                }
+                if skinned {
+                    for k in 0..4 { out.verts.push(number_at(bin, bones, i, k).to_f32()) }
+                    for k in 0..4 { out.verts.push(f32_at(bin, weights.at + i * weights.stride + k * 4)) }
+                } else {
+                    for x in [0.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { out.verts.push(x) }
+                }
+            }
+            let idx = span(doc, int(p, "indices", 0), 1)?
+            let first = out.index.len()
+            for i in 0..idx.count { out.index.push(base + number_at(bin, idx, i, 0)) }
+            out.prims.push(Prim { first: first, count: idx.count, material: int(p, "material", 0), node: word(node, "name") })
+        }
+    }
+    if doc.get_view("skins") is .Some(skins) {
+        if skins.at_view(0) is .Some(skin) {
+            let ibm = span(doc, int(skin, "inverseBindMatrices", 0), 16)?
+            let .Some(list) = skin.get_view("joints") else { fail BadModel { why: "no joints" } }
+            for i in 0..list.len() {
+                let id: u64 = if list.at_view(i) is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+                let .Some(node) = nodes.at_view(id) else { continue }
+                let m: [f64; 16] = [0.0; 16]
+                for k in 0..16 { m[k] = f32_at(bin, ibm.at + i * ibm.stride + k * 4).to_f64() }
+                let at = origin_of(m)
+                out.joints.push(Joint { name: word(node, "name"), at: v3(at.z, at.y, -at.x) })
+            }
+        }
+    }
+    out
+}
+
+/// The point an inverse bind matrix sends to the origin.
+priv fn origin_of(m: [f64; 16]) -> V3 {
+    let a = v3(m[0], m[1], m[2])
+    let b = v3(m[4], m[5], m[6])
+    let c = v3(m[8], m[9], m[10])
+    let t = v3(-m[12], -m[13], -m[14])
+    let det = a.dot(b.cross(c))
+    v3(t.dot(b.cross(c)) / det, a.dot(t.cross(c)) / det, a.dot(b.cross(t)) / det)
+}
+
+/// Studio lighting: half-size linear pixels for reflections, and nine colours of soft light.
+pub struct Sky {
+    w: u64
+    h: u64
+    pixels: Vec<f32>
+    soft: Vec<f32>
+}
+
+/// Reads a run-length encoded Radiance picture.
+pub fn read_sky(file: [u8]) -> Sky fails { BadModel } {
+    let at: u64 = 0
+    let line = ""
+    // The size line follows the first blank line.
+    loop {
+        if at + 1 >= file.len() { fail BadModel { why: "no HDR header" } }
+        if file[at] == '\n' && file[at + 1] == '\n' { break }
+        at += 1
+    }
+    at += 2
+    while at < file.len() && file[at] != '\n' {
+        std.text.push_byte(mut line, file[at] & 127)
+        at += 1
+    }
+    at += 1
+    let part = line.split(" ")
+    if part.len() < 4 { fail BadModel { why: "bad HDR size" } }
+    let h = std.num.parse_u64(part[1]) ?? 0
+    let w = std.num.parse_u64(part[3]) ?? 0
+    if w < 8 || h < 8 || w > 4096 || h > 4096 { fail BadModel { why: "bad HDR size" } }
+    let ow = w / 2
+    let oh = h / 2
+    let pixels: Vec<f32> = Vec.with_capacity<f32>(ow * oh * 4)
+    for _ in 0..ow * oh * 4 { pixels.push(0.0) }
+    let row: Vec<u8> = Vec.with_capacity<u8>(w * 4)
+    for _ in 0..w * 4 { row.push(0) }
+    let soft: [f64; 27] = [0.0; 27]
+    let total = 0.0
+    for y in 0..h {
+        at += 4
+        for c in 0..4 {
+            let x: u64 = 0
+            while x < w {
+                if at + 1 >= file.len() { fail BadModel { why: "truncated HDR" } }
+                let n = file[at].to_u64()
+                at += 1
+                if n > 128 {
+                    for _ in 0..n - 128 {
+                        if x < w { row[x * 4 + c] = file[at] }
+                        x += 1
+                    }
+                    at += 1
+                } else {
+                    for _ in 0..n {
+                        if x < w && at < file.len() { row[x * 4 + c] = file[at] }
+                        x += 1
+                        at += 1
+                    }
+                }
+            }
+        }
+        let polar = std.f64.PI * (y.to_f64() + 0.5) / h.to_f64()
+        let area = std.f64.sin(polar)
+        for x in 0..w {
+            let e = row[x * 4 + 3].to_f64()
+            let k = if e == 0.0 { 0.0 } else { std.f64.exp2(e - 136.0) }
+            let o = (y / 2 * ow + x / 2) * 4
+            let turn = std.f64.TAU * (x.to_f64() + 0.5) / w.to_f64()
+            let n = v3(std.f64.cos(turn) * area, std.f64.cos(polar), std.f64.sin(turn) * area)
+            let basis: [f64; 9] = [0.282095, 0.488603 * n.y, 0.488603 * n.z, 0.488603 * n.x, 1.092548 * n.x * n.y, 1.092548 * n.y * n.z, 0.315392 * (3.0 * n.z * n.z - 1.0), 1.092548 * n.x * n.z, 0.546274 * (n.x * n.x - n.y * n.y)]
+            for c in 0..3 {
+                let v = std.f64.min(row[x * 4 + c].to_f64() * k, 60.0)
+                pixels[o + c] += (v * 0.25).to_f32()
+                if x % 4 == 0 && y % 4 == 0 { for b in 0..9 { soft[b * 3 + c] += v * basis[b] * area } }
+            }
+            pixels[o + 3] = 1.0
+            if x % 4 == 0 && y % 4 == 0 { total += area }
+        }
+    }
+    let out: Vec<f32> = []
+    // Cosine lobe per band, folded in so the shader only sums.
+    let band: [f64; 9] = [1.0, 0.666667, 0.666667, 0.666667, 0.25, 0.25, 0.25, 0.25, 0.25]
+    for b in 0..9 { for c in 0..3 { out.push((soft[b * 3 + c] * 4.0 * std.f64.PI / total * band[b]).to_f32()) } }
+    Sky { w: ow, h: oh, pixels: move pixels, soft: move out }
+}

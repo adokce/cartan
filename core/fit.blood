@@ -1,0 +1,468 @@
+namespace cartan
+
+@derive(Copy, Eq)
+pub struct Body {
+    stature: f64
+    inseam: f64
+    /// Breadth against the average for this height.
+    build: f64
+}
+
+/// Where every lever is set. Track 0 is fully back, lift 0 is fully down.
+@derive(Copy, Eq)
+pub struct Setup {
+    track: f64
+    lift: f64
+    /// Backrest angle from vertical, degrees.
+    recline: f64
+    /// Wheel pulled toward the driver from its innermost position.
+    reach: f64
+    /// Wheel raised from its lowest position.
+    rake: f64
+    /// Head restraint raised from its lowest position.
+    restraint: f64
+    /// 0 accelerator, 1 brake, 2 clutch down.
+    foot: f64
+    sunroof: f64
+}
+
+pub const RESTRAINT_TRAVEL: f64 = 80.0
+pub const RECLINE_MIN: f64 = 14.0
+pub const RECLINE_MAX: f64 = 42.0
+
+pub fn default_inseam(stature: f64) -> f64 { stature * 0.47 }
+
+pub fn body_read(a: [f64]) -> Body {
+    let h = if std.f64.is_finite(a[0]) { clamp(a[0], 1450.0, 2250.0) } else { 2030.0 }
+    let mid = default_inseam(h)
+    body_exact(Body {
+        stature: h,
+        inseam: if std.f64.is_finite(a[1]) { clamp(a[1], mid * 0.9, mid * 1.1) } else { mid },
+        build: if std.f64.is_finite(a[2]) { clamp(a[2], 0.85, 1.25) } else { 1.0 },
+    })
+}
+
+/// Rounds to what a link stores, so a copied link gives the same score.
+pub fn body_exact(b: Body) -> Body {
+    Body { stature: std.f64.round(b.stature), inseam: std.f64.round(b.inseam), build: std.f64.round(b.build * 100.0) / 100.0 }
+}
+
+priv fn tenth(x: f64) -> f64 { std.f64.round(x * 10.0) / 10.0 }
+
+/// The same for the levers, in tenths.
+pub fn setup_exact(s: Setup) -> Setup {
+    Setup { track: tenth(s.track), lift: tenth(s.lift), recline: tenth(s.recline), reach: tenth(s.reach), rake: tenth(s.rake), restraint: tenth(s.restraint), ..s }
+}
+
+pub fn body_write(b: Body, mut a: [f64]) {
+    a[0] = b.stature
+    a[1] = b.inseam
+    a[2] = b.build
+}
+
+priv fn lever(x: f64, hi: f64, fallback: f64) -> f64 {
+    if std.f64.is_finite(x) { clamp(x, 0.0, hi) } else { fallback }
+}
+
+/// Reads lever positions and holds each inside this car's travel.
+pub fn setup_read(car: Car, a: [f64]) -> Setup {
+    let foot = lever(a[6], 2.0, 0.0)
+    Setup {
+        track: lever(a[0], car.track, 0.0),
+        lift: lever(a[1], car.lift, 0.0),
+        recline: if std.f64.is_finite(a[2]) { clamp(a[2], RECLINE_MIN, RECLINE_MAX) } else { 25.0 },
+        reach: lever(a[3], car.reach, car.reach * 0.5),
+        rake: lever(a[4], car.rake, car.rake),
+        restraint: lever(a[5], RESTRAINT_TRAVEL, RESTRAINT_TRAVEL),
+        foot: if foot >= 1.5 && car.manual < 0.5 { 0.0 } else { std.f64.round(foot) },
+        sunroof: if car.sunroof_headroom > 0.0 && a[7] > 0.5 { 1.0 } else { 0.0 },
+    }
+}
+
+pub fn setup_write(s: Setup, mut a: [f64]) {
+    a[0] = s.track
+    a[1] = s.lift
+    a[2] = s.recline
+    a[3] = s.reach
+    a[4] = s.rake
+    a[5] = s.restraint
+    a[6] = s.foot
+    a[7] = s.sunroof
+}
+
+/// A right-handed frame: `o + x*ax + y*ay + z*az`.
+@derive(Copy)
+pub struct Frame {
+    o: V3
+    ax: V3
+    ay: V3
+    az: V3
+}
+
+pub fn Frame.at(f: Frame, x: f64, y: f64, z: f64) -> V3 {
+    f.o.add(f.ax.scale(x)).add(f.ay.scale(y)).add(f.az.scale(z))
+}
+
+pub fn Frame.moved(f: Frame, x: f64, y: f64, z: f64) -> Frame { Frame { o: f.at(x, y, z), ..f } }
+
+/// Pitches a frame about its z axis; positive tips +x upward.
+pub fn Frame.pitched(f: Frame, degrees: f64) -> Frame {
+    let c = std.f64.cos(rad(degrees))
+    let s = std.f64.sin(rad(degrees))
+    Frame { o: f.o, ax: f.ax.scale(c).add(f.ay.scale(s)), ay: f.ay.scale(c).sub(f.ax.scale(s)), az: f.az }
+}
+
+pub fn level(o: V3) -> Frame {
+    Frame { o: o, ax: v3(1.0, 0.0, 0.0), ay: v3(0.0, 1.0, 0.0), az: v3(0.0, 0.0, 1.0) }
+}
+
+@derive(Copy)
+pub struct Leg {
+    hip: V3
+    knee: V3
+    ankle: V3
+    /// Unit direction from heel to toe.
+    toe: V3
+    heel: V3
+    angle: f64
+    /// Closest approach to the wheel rim, and where.
+    gap: f64
+    on_leg: V3
+    on_rim: V3
+}
+
+@derive(Copy)
+pub struct Arm {
+    shoulder: V3
+    elbow: V3
+    wrist: V3
+    /// The palm's centre on the rim.
+    hand: V3
+    angle: f64
+    /// How far the grip lies beyond a straight arm.
+    short: f64
+}
+
+@derive(Copy)
+pub struct Pose {
+    hip: V3
+    neck: V3
+    head: V3
+    crown: V3
+    eye: V3
+    chest: V3
+    wheel: Frame
+    left: Leg
+    right: Leg
+    arm_l: Arm
+    arm_r: Arm
+    roof_above: V3
+    header: V3
+    spread: f64
+}
+
+/// SAE ankle pivot relative to the heel point for a shoe lying on the undepressed accelerator.
+pub fn pedal_angle(car: Car) -> f64 {
+    let cm = car.seat_height / 10.0
+    clamp(78.96 - 0.15 * cm - 0.0173 * cm * cm, 40.0, 75.0)
+}
+
+priv fn ankle_offset(angle: f64, along: f64, off: f64) -> V3 {
+    let c = std.f64.cos(rad(angle))
+    let s = std.f64.sin(rad(angle))
+    v3(along * c - off * s, along * s + off * c, 0.0)
+}
+
+pub fn driver_z(car: Car) -> f64 { -0.255 * car.shoulder_room }
+
+/// The hip point with the seat fully back and down, placed by published legroom.
+pub fn rear_hip(car: Car) -> V3 {
+    let ankle = ankle_offset(pedal_angle(car), 50.0, 90.0)
+    let span = car.legroom - 254.0
+    let rise = car.seat_height - ankle.y
+    let run = std.f64.sqrt(std.f64.max(span * span - rise * rise, 0.0))
+    v3(ankle.x - run, car.seat_height, driver_z(car))
+}
+
+/// Headliner height over `x`, passing through the point published headroom fixes.
+pub fn roof_y(car: Car, sunroof: bool, x: f64) -> f64 {
+    let hip = rear_hip(car)
+    let up = car.headroom - 102.0
+    let px = hip.x - up * std.f64.sin(rad(8.0))
+    let py = hip.y + up * std.f64.cos(rad(8.0))
+    let d = (x - px) / 1000.0
+    let curve = if d > 0.0 { 240.0 } else if car.shape == 1.0 || car.shape == 2.0 { 45.0 } else { 130.0 }
+    let y = py - d * d * curve
+    let front = -car.header_back - 130.0
+    if sunroof && x < front && x > front - 780.0 {
+        y - (car.headroom - car.sunroof_headroom) * std.f64.cos(rad(8.0))
+    } else {
+        y
+    }
+}
+
+pub fn wheel_frame(car: Car, s: Setup) -> Frame {
+    let tilt = rad(24.0)
+    let along = s.reach - car.reach * 0.5
+    let up = s.rake - car.rake * 0.5
+    let toward = v3(-std.f64.cos(tilt), std.f64.sin(tilt), 0.0)
+    let rise = v3(std.f64.sin(tilt), std.f64.cos(tilt), 0.0)
+    let o = v3(-car.wheel_back, car.wheel_up, driver_z(car)).add(toward.scale(along)).add(rise.scale(up))
+    Frame { o: o, ax: toward, ay: rise, az: v3(0.0, 0.0, 1.0) }
+}
+
+/// Bends a two-bone chain from `a` to `b`, with the middle joint pushed toward `pole`.
+priv fn bend(a: V3, b: V3, la: f64, lb: f64, pole: V3) -> V3 {
+    let span = b.sub(a)
+    let d = clamp(span.size(), std.f64.max(la - lb, lb - la) + 1.0, la + lb - 0.5)
+    let dir = span.unit()
+    let along = (la * la - lb * lb + d * d) / (2.0 * d)
+    let off = std.f64.sqrt(std.f64.max(la * la - along * along, 0.0))
+    let side = pole.sub(dir.scale(pole.dot(dir))).unit()
+    a.add(dir.scale(along)).add(side.scale(off))
+}
+
+priv fn solve_leg(car: Car, body: Body, wheel: Frame, hip: V3, side: f64, foot_z: f64, press: f64, spread: f64) -> Leg {
+    let long = body.inseam / default_inseam(body.stature)
+    let thigh = body.stature * 0.245 * long
+    let shank = body.stature * 0.246 * long
+    let angle = pedal_angle(car) - press * 9.0
+    let heel = v3(press * 55.0, press * 25.0, foot_z)
+    let k = body.stature / 1840.0
+    let ankle = heel.add(ankle_offset(angle, 50.0 * k, 62.0 * k + 28.0))
+    let joint = hip.add(v3(0.0, 0.0, side * 0.045 * body.stature))
+    let pole = v3(0.0, std.f64.cos(rad(spread)), side * std.f64.sin(rad(spread)))
+    let knee = bend(joint, ankle, thigh, shank, pole)
+    let r_hip = 0.044 * body.stature * body.build
+    let r_knee = 0.030 * body.stature
+    let gap = 100000.0
+    let on_leg = knee
+    let on_rim = wheel.o
+    let radius = car.wheel_diameter * 0.5 - 15.0
+    for i in 0..19 {
+        let t = std.f64.PI * (1.0 + i.to_f64() / 18.0)
+        let p = wheel.at(0.0, std.f64.sin(t) * radius, std.f64.cos(t) * radius)
+        let u = nearest_t(p, joint, knee)
+        let q = joint.lerp(knee, u)
+        let d = p.sub(q).size() - lerp(r_hip, r_knee, u) - 15.0
+        if d < gap {
+            gap = d
+            on_rim = p
+            on_leg = q.add(p.sub(q).unit().scale(lerp(r_hip, r_knee, u)))
+        }
+        let w = nearest_t(p, knee, ankle)
+        let e = knee.lerp(ankle, w)
+        let g = p.sub(e).size() - lerp(r_knee, r_knee * 0.8, w) - 15.0
+        if g < gap {
+            gap = g
+            on_rim = p
+            on_leg = e.add(p.sub(e).unit().scale(r_knee))
+        }
+    }
+    Leg {
+        hip: joint, knee: knee, ankle: ankle, heel: heel,
+        toe: v3(std.f64.cos(rad(angle)), std.f64.sin(rad(angle)), 0.0),
+        angle: angle_at(joint, knee, ankle), gap: gap, on_leg: on_leg, on_rim: on_rim,
+    }
+}
+
+priv fn solve_arm(body: Body, wheel: Frame, shoulders: V3, side: f64, radius: f64) -> Arm {
+    let upper = body.stature * 0.177
+    let fore = body.stature * 0.146
+    let shoulder = shoulders.add(v3(0.0, -10.0, side * 0.104 * body.stature * body.build))
+    let hand = wheel.at(12.0, 0.0, side * radius)
+    let palm = body.stature * 0.045
+    let wrist = hand.add(wheel.ax.scale(palm * 0.82)).sub(wheel.ay.scale(palm * 0.57)).add(v3(0.0, 0.0, side * 14.0))
+    let elbow = bend(shoulder, wrist, upper, fore, v3(-0.2, -1.0, side * 0.55))
+    Arm {
+        shoulder: shoulder, elbow: elbow, wrist: wrist, hand: hand, angle: angle_at(shoulder, elbow, wrist),
+        short: wrist.sub(shoulder).size() - upper - fore,
+    }
+}
+
+/// Accelerator, brake, clutch and footrest, sideways from the driver's centreline.
+pub fn pedal_z(which: u64) -> f64 {
+    match which {
+        0 => 135.0
+        1 => 30.0
+        2 => -95.0
+        _ => -185.0
+    }
+}
+
+pub fn solve(car: Car, body: Body, s: Setup) -> Pose {
+    let home = rear_hip(car)
+    let hip = v3(home.x + s.track, home.y + s.lift + s.track * 0.04, home.z)
+    let wheel = wheel_frame(car, s)
+    let a = rad(s.recline)
+    let extra = body.inseam - default_inseam(body.stature)
+    let sitting = body.stature * 0.5244 - extra
+    let scale = sitting / (body.stature * 0.5244)
+    let spine = body.stature * 0.3118 * scale * 0.97
+    let neck = hip.add(v3(-std.f64.sin(a) * spine, std.f64.cos(a) * spine, 0.0))
+    let nod = a * 0.35
+    let above = body.stature * 0.1676
+    let crown = neck.add(v3(18.0 - std.f64.sin(nod) * above, std.f64.cos(nod) * above, 0.0))
+    let head = crown.sub(v3(-8.0, body.stature * 0.062, 0.0))
+    let eye = v3(crown.x + 88.0, crown.y - body.stature * 0.0615, crown.z)
+    let chest = hip.lerp(neck, 0.74).add(v3(std.f64.cos(a), std.f64.sin(a), 0.0).scale(0.062 * body.stature * body.build))
+    let z = home.z
+    let right_z = if s.foot == 1.0 { z + pedal_z(1) } else { z + pedal_z(0) }
+    let right_press = if s.foot == 1.0 { 0.6 } else { 0.15 }
+    let left_z = if s.foot == 2.0 { z + pedal_z(2) } else { z + pedal_z(3) }
+    let left_press = if s.foot == 2.0 { 1.2 } else { 0.25 }
+    // People open their knees around a low wheel, so use the smallest spread that clears it.
+    let spread = 6.0
+    let left = solve_leg(car, body, wheel, hip, -1.0, left_z, left_press, spread)
+    let right = solve_leg(car, body, wheel, hip, 1.0, right_z, right_press, spread)
+    while std.f64.min(left.gap, right.gap) < 30.0 && spread < 24.0 {
+        spread += 2.0
+        left = solve_leg(car, body, wheel, hip, -1.0, left_z, left_press, spread)
+        right = solve_leg(car, body, wheel, hip, 1.0, right_z, right_press, spread)
+    }
+    let radius = car.wheel_diameter * 0.5 - 15.0
+    let header_x = -car.header_back
+    Pose {
+        hip: hip, neck: neck, head: head, crown: crown, eye: eye, chest: chest, wheel: wheel,
+        left: left, right: right,
+        arm_l: solve_arm(body, wheel, neck, -1.0, radius),
+        arm_r: solve_arm(body, wheel, neck, 1.0, radius),
+        roof_above: v3(crown.x, roof_y(car, s.sunroof == 1.0, crown.x), crown.z),
+        header: v3(header_x, roof_y(car, false, header_x) - 12.0, crown.z),
+        spread: spread,
+    }
+}
+
+pub const CHECKS: u64 = 10
+
+/// 0 good, 1 tight, 2 blocked. `miss` grows from 0 as a reading leaves its good range and passes 1
+/// where it becomes blocked.
+@derive(Copy)
+pub struct Check {
+    value: f64
+    miss: f64
+}
+
+pub fn Check.level(c: Check) -> u64 {
+    if c.miss <= 0.0 { 0 } else if c.miss < 1.0 { 1 } else { 2 }
+}
+
+priv fn at_least(value: f64, good: f64, bad: f64) -> Check {
+    Check { value: value, miss: std.f64.max((good - value) / (good - bad), 0.0) }
+}
+
+priv fn at_most(value: f64, good: f64, bad: f64) -> Check {
+    Check { value: value, miss: std.f64.max((value - good) / (bad - good), 0.0) }
+}
+
+priv fn between(value: f64, bad_lo: f64, lo: f64, hi: f64, bad_hi: f64) -> Check {
+    if value < lo { at_least(value, lo, bad_lo) } else { at_most(value, hi, bad_hi) }
+}
+
+/// Head, knees, knee angle, reach, view, chest, thigh support, shoulder, head restraint, backrest.
+pub fn checks(car: Car, body: Body, s: Setup, p: Pose) -> [Check; 10] {
+    let sun = s.sunroof == 1.0
+    let head = 100000.0
+    for i in 0..5 {
+        let dx = (i.to_f64() - 2.0) * 35.0
+        let drop = 100.0 - std.f64.sqrt(10000.0 - dx * dx)
+        head = std.f64.min(head, roof_y(car, sun, p.crown.x + dx) - (p.crown.y - drop))
+    }
+    let elbow = std.f64.min(p.arm_l.angle, p.arm_r.angle)
+    let short = std.f64.max(p.arm_l.short, p.arm_r.short)
+    let reach = if short > 0.0 { 180.0 + short } else { elbow }
+    let view = deg(std.f64.atan2(p.header.y - p.eye.y, p.header.x - p.eye.x))
+    let long = body.inseam / default_inseam(body.stature)
+    let thigh = body.stature * 0.3015 * long - car.cushion
+    let shoulder = car.shoulder_room * 0.5 + driver_z(car) - body.stature * 0.1372 * body.build
+    let top = car.restraint - RESTRAINT_TRAVEL + s.restraint
+    let tall = p.neck.sub(p.hip).size() + body.stature * 0.1676 * std.f64.cos(rad(s.recline * 0.65))
+    let knees = at_least(std.f64.min(p.left.gap, p.right.gap), 25.0, 0.0)
+    let splayed = clamp((p.spread - 12.0) / 14.0, 0.0, 0.9)
+    [
+        at_least(head, 45.0, 0.0),
+        Check { miss: std.f64.max(knees.miss, splayed), ..knees },
+        between(std.f64.min(p.left.angle, p.right.angle), 90.0, 112.0, 148.0, 168.0),
+        between(reach, 75.0, 95.0, 150.0, 172.0),
+        at_least(view, 7.0, 2.0),
+        at_least(p.wheel.o.sub(p.chest).size(), 290.0, 250.0),
+        at_most(thigh, 90.0, 170.0),
+        at_least(shoulder, 40.0, 0.0),
+        at_most(tall - top, 60.0, 130.0),
+        between(s.recline, 10.0, 18.0, 28.0, 43.0),
+    ]
+}
+
+/// How much each check costs when it becomes blocked.
+const WEIGHTS: [f64; 10] = [25.0, 25.0, 22.0, 14.0, 18.0, 18.0, 12.0, 12.0, 10.0, 24.0]
+
+pub fn score(cs: [Check]) -> f64 {
+    let total = 100.0
+    for i in 0..CHECKS {
+        total -= WEIGHTS[i] * std.f64.min(cs[i].miss, 2.0)
+    }
+    clamp(total, 0.0, 100.0)
+}
+
+/// What the optimiser minimises: the misses, then a light pull toward an ordinary posture.
+priv fn cost(car: Car, body: Body, s: Setup) -> f64 {
+    let cs = checks(car, body, s, solve(car, body, s))
+    let sum = 0.0
+    for i in 0..CHECKS {
+        let m = cs[i].miss
+        sum += WEIGHTS[i] * (m + m * m)
+        if m >= 1.0 { sum += 40.0 }
+    }
+    sum + std.f64.abs(s.recline - 24.0) * 0.05 + s.track * 0.002 + s.lift * 0.002
+}
+
+/// Finds the lever positions that suit this driver best. Pedal and sunroof choices are kept.
+pub fn best_setup(car: Car, body: Body, from: Setup) -> Setup {
+    let best = Setup { track: 0.0, lift: 0.0, recline: 25.0, reach: car.reach * 0.5, rake: car.rake, restraint: RESTRAINT_TRAVEL, ..from }
+    let low = cost(car, body, best)
+    for i in 0..6 {
+        for j in 0..6 {
+            for k in 0..3 {
+                let s = Setup {
+                    track: car.track * i.to_f64() / 5.0,
+                    recline: 16.0 + j.to_f64() * 4.0,
+                    reach: car.reach * k.to_f64() / 2.0,
+                    ..best
+                }
+                let c = cost(car, body, s)
+                if c < low {
+                    low = c
+                    best = s
+                }
+            }
+        }
+    }
+    let step = 0.25
+    for round in 0..9 {
+        for axis in 0..6 {
+            for way in 0..2 {
+                let d = if way == 0 { step } else { -step }
+                let s = nudge(car, best, axis, d)
+                let c = cost(car, body, s)
+                if c < low - 0.0001 {
+                    low = c
+                    best = s
+                }
+            }
+        }
+        if round % 2 == 1 { step *= 0.5 }
+    }
+    setup_exact(best)
+}
+
+/// Moves one lever by a fraction of its travel, stopping at the ends.
+pub fn nudge(car: Car, s: Setup, axis: u64, by: f64) -> Setup {
+    match axis {
+        0 => Setup { track: clamp(s.track + by * car.track, 0.0, car.track), ..s }
+        1 => Setup { lift: clamp(s.lift + by * car.lift, 0.0, car.lift), ..s }
+        2 => Setup { recline: clamp(s.recline + by * (RECLINE_MAX - RECLINE_MIN), RECLINE_MIN, RECLINE_MAX), ..s }
+        3 => Setup { reach: clamp(s.reach + by * car.reach, 0.0, car.reach), ..s }
+        4 => Setup { rake: clamp(s.rake + by * car.rake, 0.0, car.rake), ..s }
+        _ => Setup { restraint: clamp(s.restraint + by * RESTRAINT_TRAVEL, 0.0, RESTRAINT_TRAVEL), ..s }
+    }
+}

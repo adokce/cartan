@@ -1,0 +1,1397 @@
+/// The program: everything the page knows and every reaction to it. The browser calls `ct_*`.
+namespace cartan
+
+const ON_DOWN: u32 = 1
+const ON_MOVE: u32 = 2
+const ON_UP: u32 = 3
+const ON_WHEEL: u32 = 5
+const ON_KEY: u32 = 6
+const ON_CLICK: u32 = 7
+const ON_INPUT: u32 = 8
+const ON_CHANGE: u32 = 9
+const ON_RESIZE: u32 = 10
+const ON_BACK: u32 = 11
+const ON_CANCEL: u32 = 12
+
+const FILE_SKY: u32 = 100
+const FILE_DRIVER: u32 = 101
+const TIMER_SETTLE: u32 = 1
+const TIMER_TOAST: u32 = 2
+const FONTS_READY: u32 = 3
+const LINK_COPIED: u32 = 4
+const POST_COPIED: u32 = 5
+const COPY_FAILED: u32 = 6
+
+/// A loaded body style with its textures on the graphics card.
+pub struct Body3 {
+    model: Model
+    shape: Shape
+    textures: Vec<u32>
+    fitted: Option<Car>
+}
+
+pub struct Driver3 {
+    shape: Shape
+    bones: Skeleton
+    run: Run
+}
+
+@derive(Copy)
+pub struct Rig {
+    yaw: f64
+    pitch: f64
+    distance: f64
+    target: V3
+    fov: f64
+}
+
+@derive(Copy)
+priv struct Finger {
+    id: u32
+    x: f64
+    y: f64
+}
+
+pub struct World {
+    gpu: Option<Gpu>
+    canvas: u32
+    bodies: Vec<Option<Body3>>
+    asked: [bool; 4]
+    driver: Option<Driver3>
+    levers: Option<Shape>
+    index: u32
+    car: Car
+    body: Body
+    /// Where the levers are set, and where they are on screen while they travel.
+    want: Setup
+    shown: Setup
+    shown_body: Body
+    rig: Rig
+    goal: Rig
+    seated: bool
+    view: u64
+    closed: bool
+    cut: f64
+    inches: bool
+    ranks: Vec<Rank>
+    /// The body and units the ranking was made for.
+    ranked: Option<(Body, bool)>
+    /// Settle timers still running; only the last one does the work.
+    waiting: u64
+    fingers: Vec<Finger>
+    spread: f64
+    grabbed: u64
+    hot: u64
+    last: f64
+    /// Smoothed frame time in milliseconds, and the share of full resolution it affords.
+    pace: f64
+    detail: f64
+    running: bool
+    moved: bool
+    sheet: u64
+    tab: u64
+    levels: [u64; 10]
+    calm: bool
+    focus: bool
+    /// Start time of the optional camera pass, zero until its first frame.
+    tour: Option<f64>
+    sharing: bool
+    duel: Option<Duel>
+    fonts_ready: bool
+    print_pending: bool
+    broken: bool
+    post: str
+    link: str
+    cards: Vec<ResultCard>
+}
+
+priv fn view_rig(view: u64) -> Rig {
+    match view {
+        0 => Rig { yaw: -90.0, pitch: 4.0, distance: 6700.0, target: v3(-700.0, 330.0, -200.0), fov: 28.0 }
+        1 => Rig { yaw: -44.0, pitch: 14.0, distance: 8600.0, target: v3(-800.0, 210.0, 0.0), fov: 28.0 }
+        2 => Rig { yaw: -90.0, pitch: 80.0, distance: 7600.0, target: v3(-760.0, 420.0, -60.0), fov: 28.0 }
+        _ => Rig { yaw: 0.0, pitch: -13.0, distance: 5000.0, target: v3(-640.0, 470.0, -200.0), fov: 74.0 }
+    }
+}
+
+@export("ct_open") pub fn ct_open() -> u64 {
+    let car = car_at(0)
+    let body = Body { stature: 2030.0, inseam: 954.0, build: 1.0 }
+    let s = Setup { track: 0.0, lift: 0.0, recline: 24.0, reach: 25.0, rake: 28.0, restraint: 80.0, foot: 0.0, sunroof: 0.0 }
+    let far = Rig { yaw: -20.0, pitch: 9.0, distance: 9500.0, ..view_rig(1) }
+    let bodies: Vec<Option<Body3>> = []
+    for _ in 0..BODIES { bodies.push(.None) }
+    std.hot.box_new<World>(World {
+        gpu: .None, canvas: 0, bodies: move bodies, asked: [false; 4], driver: .None, levers: .None, index: 0, car: car,
+        body: body, want: s, shown: s, shown_body: body, rig: far, goal: view_rig(0), seated: false, view: 0,
+        closed: false, cut: -1.4, inches: false, ranks: [], ranked: .None, waiting: 0, fingers: [], spread: 0.0, grabbed: 0, hot: 0, last: 0.0,
+        pace: 12.0, detail: 1.0, running: false, moved: true, sheet: 9, tab: 1, levels: [0; 10], calm: false,
+        focus: false, tour: .None, sharing: false, duel: .None, fonts_ready: false, print_pending: false, broken: false, post: "", link: "", cards: [],
+    })
+}
+
+@export("ct_start") pub fn ct_start(raw: u64) needs { Js } {
+    let .Some(w) = std.hot.try_box_take<World>(raw) else { return }
+    defer { std.hot.box_put<World>(raw, move w) }
+    start(mut w)
+}
+
+@export("ct_frame") pub fn ct_frame(raw: u64, now: f64) needs { Js } {
+    let .Some(w) = std.hot.try_box_take<World>(raw) else { return }
+    defer { std.hot.box_put<World>(raw, move w) }
+    frame(mut w, now)
+}
+
+@export("ct_event") pub fn ct_event(raw: u64, id: u32, e: u32) needs { Js } {
+    let .Some(w) = std.hot.try_box_take<World>(raw) else { return }
+    defer { std.hot.box_put<World>(raw, move w) }
+    event(mut w, id, e)
+}
+
+@export("ct_timer") pub fn ct_timer(raw: u64, id: u32) needs { Js } {
+    let .Some(w) = std.hot.try_box_take<World>(raw) else { return }
+    defer { std.hot.box_put<World>(raw, move w) }
+    if id == FONTS_READY {
+        w.fonts_ready = true
+        try_print(mut w)
+    } else if id == LINK_COPIED || id == POST_COPIED || id == COPY_FAILED {
+        write("share-note", if id == LINK_COPIED { "Link copied. It includes your driver measurements." } else if id == POST_COPIED { "Text copied. Attach the saved PNG to your post." } else { "Clipboard blocked. Select the text below to copy it manually." })
+        if id == COPY_FAILED { show("manual-copy", true) }
+    } else if id == TIMER_TOAST { flag("toast", "on", false) } else {
+        w.waiting -= 1
+        if w.waiting == 0 { settle(mut w) }
+    }
+}
+
+@export("ct_bytes") pub fn ct_bytes(raw: u64, id: u32, data: [u8]) needs { Js } {
+    let .Some(w) = std.hot.try_box_take<World>(raw) else { return }
+    defer { std.hot.box_put<World>(raw, move w) }
+    if data.len() == 0 {
+        failed(mut w, id, "Part of the scene didn’t load. Check your connection, then reload.")
+        return
+    }
+    if id == FILE_SKY {
+        let sky = read_sky(data) catch { BadModel { why } => { failed(mut w, id, why); return } }
+        if mut_gpu(mut w) { with_sky(mut w, sky) }
+    } else if id == FILE_DRIVER {
+        let m = read_model(data) catch { BadModel { why } => { failed(mut w, id, why); return } }
+        load_driver(mut w, move m)
+    } else {
+        let m = read_model(data) catch { BadModel { why } => { failed(mut w, id, why); return } }
+        load_body(mut w, id.to_u64(), move m)
+    }
+    try_print(mut w)
+    w.moved = true
+    wake(mut w)
+}
+
+/// Says what broke where the scene should be. Picking the car again asks for its body again.
+priv fn failed(mut w: World, id: u32, why: str) needs { Js } {
+    if id.to_u64() < w.asked.len() {
+        w.asked[id.to_u64()] = false
+    } else {
+        w.broken = true
+    }
+    if w.broken || id.to_u64() == body_of(w.index) { write("loading", why) }
+    if w.print_pending { try_print(mut w) }
+}
+
+priv fn mut_gpu(mut w: World) -> bool { w.gpu.is_some() }
+
+priv fn with_sky(mut w: World, sky: Sky) needs { Js } {
+    let .Some(g) = std.mem.replace(mut w.gpu, .None) else { return }
+    g.set_sky(sky)
+    w.gpu = .Some(move g)
+}
+
+priv fn load_driver(mut w: World, move m: Model) needs { Js } {
+    let .Some(g) = std.mem.replace(mut w.gpu, .None) else { return }
+    let bones = skeleton(m)
+    add_fingers(mut m, bones)
+    let shape = g.shape()
+    g.fill(shape, m.verts, m.index)
+    let skin = m.materials[0].clone()
+    let run = Run {
+        first: 0, count: m.index.len().to_u32(), color: skin.color, alpha: 1.0, metal: 0.0, rough: skin.rough, coat: 0.0,
+        glow: rgb(0.0, 0.0, 0.0), base: texture(g, m, skin.base), bump: texture(g, m, skin.bump), surface: texture(g, m, skin.surface),
+        light: 0, cut: false, hot: 0.0, shadow: true,
+    }
+    w.driver = .Some(Driver3 { shape: shape, bones: move bones, run: run })
+    w.gpu = .Some(move g)
+}
+
+priv fn texture(g: Gpu, m: Model, which: u64) -> u32 needs { Js } {
+    if which == 0 || which > m.images.len() { 0 } else { g.upload(m.images[which - 1], m.colour[which - 1]) }
+}
+
+priv fn load_body(mut w: World, which: u64, move m: Model) needs { Js } {
+    let .Some(g) = std.mem.replace(mut w.gpu, .None) else { return }
+    split_car(mut m, anchor(which))
+    let textures: Vec<u32> = []
+    for i in 0..m.images.len() { textures.push(g.upload(m.images[i], m.colour[i])) }
+    m.images = []
+    let shape = g.shape()
+    w.bodies[which] = .Some(Body3 { model: move m, shape: shape, textures: move textures, fitted: .None })
+    w.gpu = .Some(move g)
+}
+
+// ---- Small page helpers ------------------------------------------------------------------------
+
+priv fn html(id: str, text: str) needs { Js } {
+    let e = element(id)
+    Js.set_html(e, text)
+    Js.drop(e)
+}
+
+priv fn write(id: str, text: str) needs { Js } {
+    let e = element(id)
+    Js.set_text(e, text)
+    Js.drop(e)
+}
+
+priv fn attr(id: str, name: str, value: str) needs { Js } {
+    let e = element(id)
+    Js.set_attribute(e, name, value)
+    Js.drop(e)
+}
+
+priv fn show(id: str, on: bool) needs { Js } {
+    let e = element(id)
+    Js.toggle_hidden(e, "hidden", if on { 0 } else { 1 })
+    Js.drop(e)
+}
+
+priv fn flag(id: str, name: str, on: bool) needs { Js } {
+    let e = element(id)
+    let list = Js.class_list(e)
+    Js.toggle(list, name, if on { 1 } else { 0 })
+    Js.drop(list)
+    Js.drop(e)
+}
+
+priv fn styled(e: u32, name: str, value: str) needs { Js } {
+    let s = Js.style(e)
+    Js.set_property(s, name, value)
+    Js.drop(s)
+}
+
+priv fn pressed(id: str, on: bool) needs { Js } { attr(id, "aria-pressed", if on { "true" } else { "false" }) }
+
+priv fn say(text: str) needs { Js } {
+    write("toast", text)
+    flag("toast", "on", true)
+    Js.after(3200, TIMER_TOAST)
+}
+
+priv fn wake(mut w: World) needs { Js } {
+    if !w.running {
+        w.running = true
+        w.last = 0.0
+        Js.frame()
+    }
+}
+
+priv fn stored(key: str) -> str needs { Js } {
+    let s = Js.storage(1)
+    let buffer: [u8; 64] = [0; 64]
+    let n = Js.item(s, key, mut buffer)
+    Js.drop(s)
+    taken(buffer, n)
+}
+
+priv fn store(key: str, value: str) needs { Js } {
+    let s = Js.storage(1)
+    Js.set_item(s, key, value)
+    Js.drop(s)
+}
+
+// ---- Start -------------------------------------------------------------------------------------
+
+priv fn start(mut w: World) needs { Js } {
+    let document = Js.document(1)
+    let page = Js.body(document)
+    Js.set_html(page, shell())
+    Js.drop(page)
+    w.canvas = element("view")
+    let gl = Js.context(w.canvas, "webgl2")
+    if gl == 0 {
+        write("loading", "This browser can’t show the 3D view because WebGL 2 is off. The controls and results still work.")
+    } else {
+        let g = Gpu.open(gl)
+        let complaint = g.trouble()
+        if complaint != "" { write("loading", complaint); w.broken = true }
+        w.levers = .Some(g.shape())
+        w.gpu = .Some(move g)
+        Js.fetch("light/studio.hdr", FILE_SKY)
+        Js.fetch("models/driver.glb", FILE_DRIVER)
+    }
+    let media = Js.media(1, "(prefers-reduced-motion: reduce)")
+    w.calm = Js.matches(media) == 1
+    if w.calm { write("play", "Showcase") }
+    Js.drop(media)
+    w.inches = stored("units") == "in"
+    for (name, id) in [("pointerdown", ON_DOWN), ("pointermove", ON_MOVE), ("pointerup", ON_UP), ("pointercancel", ON_UP), ("pointerleave", ON_UP), ("wheel", ON_WHEEL)] { Js.listen(w.canvas, name, id) }
+    for (name, id) in [("keydown", ON_KEY), ("click", ON_CLICK), ("input", ON_INPUT), ("change", ON_CHANGE)] { Js.listen(document, name, id) }
+    for (name, id) in [("resize", ON_RESIZE), ("popstate", ON_BACK)] { Js.listen(1, name, id) }
+    let dialog = element("share")
+    Js.listen(dialog, "cancel", ON_CANCEL)
+    Js.drop(dialog)
+    let fonts = Js.fonts(document)
+    let ready = Js.ready(fonts)
+    Js.watch(ready, FONTS_READY, FONTS_READY)
+    Js.drop(ready)
+    Js.drop(fonts)
+    Js.drop(document)
+    read_address(mut w)
+    w.shown = w.want
+    w.shown_body = w.body
+    ask_for_body(mut w)
+    settle(mut w)
+    refresh(mut w)
+    pick_view(mut w, 0)
+    pick_tab(mut w, 1)
+    if w.duel.is_some() { share(mut w, true) }
+    wake(mut w)
+}
+
+priv fn request_body(mut w: World, b: u64) needs { Js } {
+    if w.gpu.is_none() || w.broken || w.asked[b] { return }
+    w.asked[b] = true
+    Js.fetch(body_file(b), b.to_u32())
+    if b == body_of(w.index) {
+        html("loading", LOADING)
+        flag("loading", "off", false)
+    }
+}
+
+priv fn ask_for_body(mut w: World) needs { Js } {
+    let b = body_of(w.index)
+    let button = element("play")
+    Js.set_disabled(button, 1)
+    Js.drop(button)
+    request_body(mut w, b)
+}
+
+// ---- The address holds the whole setup, so a copied link reopens it ----------------------------
+
+priv fn list(text: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for part in text.split(",") { out.push(std.num.parse_f64(part.trim()) ?? std.f64.NAN) }
+    out
+}
+
+priv fn car_named(id: str) -> u32 {
+    for i in 0..CAR_COUNT { if car_info(i).id == id { return i } }
+    0
+}
+
+priv fn read_address(mut w: World) needs { Js } {
+    let place = Js.location(1)
+    let buffer: [u8; 2048] = [0; 2048]
+    let n = Js.read_search(place, mut buffer)
+    Js.drop(place)
+    let search = taken(buffer, n)
+    let body: [f64; 3] = [w.body.stature, std.f64.NAN, w.body.build]
+    let setup: [f64; 8] = [std.f64.NAN; 8]
+    let given = false
+    let own = ""
+    w.duel = .None
+    for pair in search.replace("?", "").split("&") {
+        let parts = pair.split("=")
+        if parts.len() != 2 { continue }
+        if parts[0] == "car" {
+            w.index = car_named(parts[1])
+        } else if parts[0] == "you" {
+            let v = list(parts[1])
+            if v.len() == 3 { for i in 0..3 { body[i] = v[i] } }
+        } else if parts[0] == "set" {
+            let v = list(parts[1])
+            if v.len() == 8 {
+                given = true
+                for i in 0..8 { setup[i] = v[i] }
+            }
+        } else if parts[0] == "duel" {
+            w.duel = read_duel(parts[1])
+        } else if parts[0] == "cabin" {
+            own = parts[1].clone()
+        }
+    }
+    if w.duel is .Some(d) { w.index = d.left.index }
+    let dims = car_numbers(car_at(w.index))
+    for pair in own.split(",") {
+        let parts = pair.split(":")
+        if parts.len() != 2 { continue }
+        for i in 0..CAR_FIELDS { if FIELD_KEYS[i] == parts[0] { dims[i] = std.num.parse_f64(parts[1]) ?? dims[i] } }
+    }
+    w.car = car_clean(car_read(dims))
+    w.body = body_read(body)
+    w.want = setup_read(w.car, setup)
+    if w.duel is .Some(d) {
+        w.car = car_at(d.left.index)
+        w.want = d.left.fit(w.body).setup
+    } else if !given { w.want = best_setup(w.car, w.body, w.want) }
+}
+
+priv fn driver_query(body: Body) -> str {
+    let url = "you="
+    let b: [f64; 3] = [0.0; 3]
+    body_write(body, mut b)
+    for i in 0..3 {
+        if i > 0 { url.push(",") }
+        std.text.push_f64_trimmed(mut url, b[i], if i == 2 { 2 } else { 0 })
+    }
+    url
+}
+
+priv fn write_address(w: World) needs { Js } {
+    let info = car_info(w.index)
+    let url = "?car=${info.id}&${driver_query(w.body)}&set="
+    let s: [f64; 8] = [0.0; 8]
+    setup_write(w.want, mut s)
+    for i in 0..8 {
+        if i > 0 { url.push(",") }
+        std.text.push_f64_trimmed(mut url, s[i], 1)
+    }
+    let now = car_numbers(w.car)
+    let listed = car_numbers(car_at(w.index))
+    let first = true
+    for i in 0..CAR_FIELDS {
+        if std.f64.abs(now[i] - listed[i]) > 0.05 {
+            url.push(if first { "&cabin=" } else { "," })
+            url.push(FIELD_KEYS[i])
+            url.push(":")
+            std.text.push_f64_trimmed(mut url, now[i], 1)
+            first = false
+        }
+    }
+    let history = Js.history(1)
+    Js.replace_state(history, "", url)
+    Js.drop(history)
+}
+
+// ---- Showing state -----------------------------------------------------------------------------
+
+priv fn later(mut w: World) needs { Js } {
+    w.waiting += 1
+    Js.after(160, TIMER_SETTLE)
+}
+
+/// Slow work after the last change: the ranking, the address and the open sheet.
+priv fn settle(mut w: World) needs { Js } {
+    w.body = body_exact(w.body)
+    w.want = setup_exact(w.want)
+    refresh(mut w)
+    let now: Option<(Body, bool)> = .Some((w.body, w.inches))
+    if w.ranked != now {
+        w.ranks = rank_all(w.body, w.inches)
+        w.ranked = now
+    }
+    let strip = element("strip")
+    let document = Js.document(1)
+    let active = Js.active(document)
+    let held = if active > 0 { Js.closest(active, "#strip") } else { 0 }
+    html("strip", strip_html(w.ranks, w.index))
+    // Keep the chosen car in view, and the keyboard on it when it was there.
+    let card = Js.query(strip, "[aria-pressed=true]")
+    if card > 0 {
+        Js.set_scroll(strip, Js.offset_left(card) - (Js.client_width(strip) - Js.client_width(card)) * 0.5)
+        if held > 0 { Js.focus(card) }
+    }
+    for o in [card, held, active, document, strip] { if o > 0 { Js.drop(o) } }
+    write_address(w)
+    if w.sheet == 0 { html("sheet-body", compare_html(w.ranks, w.body, w.index)) }
+}
+
+priv fn limits(w: World, i: u64) -> (f64, f64, f64, f64) {
+    let mid = default_inseam(w.body.stature)
+    match i {
+        0 => (1450.0, 2250.0, w.body.stature, 10.0)
+        1 => (mid * 0.9, mid * 1.1, w.body.inseam, 10.0)
+        2 => (0.0, w.car.track, w.want.track, 10.0)
+        3 => (0.0, w.car.lift, w.want.lift, 5.0)
+        4 => (RECLINE_MIN, RECLINE_MAX, w.want.recline, 1.0)
+        5 => (0.0, w.car.reach, w.want.reach, 5.0)
+        6 => (0.0, w.car.rake, w.want.rake, 5.0)
+        _ => (0.0, RESTRAINT_TRAVEL, w.want.restraint, 10.0)
+    }
+}
+
+priv fn slide(mut w: World, i: u64, to: f64) needs { Js } {
+    let (lo, hi, _, _) = limits(w, i)
+    let v = clamp(to, lo, hi)
+    match i {
+        0 => w.body = Body { stature: v, inseam: w.body.inseam * v / w.body.stature, ..w.body }
+        1 => w.body = Body { inseam: v, ..w.body }
+        2 => w.want = Setup { track: v, ..w.want }
+        3 => w.want = Setup { lift: v, ..w.want }
+        4 => w.want = Setup { recline: v, ..w.want }
+        5 => w.want = Setup { reach: v, ..w.want }
+        6 => w.want = Setup { rake: v, ..w.want }
+        _ => w.want = Setup { restraint: v, ..w.want }
+    }
+    refresh(mut w)
+    later(mut w)
+}
+
+priv fn slider_text(w: World, i: u64, v: f64, hi: f64) -> str {
+    let ends = [("", "", ""), ("", "", ""), ("Fully back", "Fully forward", "forward"), ("Fully down", "Fully up", "up"), ("", "", ""), ("Fully in", "Fully out", "out"), ("Fully down", "Fully up", "up"), ("Fully down", "Fully up", "up")]
+    if i == 0 {
+        let cm = std.f64.round(v / 10.0).to_u64()
+        let inch = std.f64.round(v / 25.4).to_u64()
+        return "$cm cm, ${inch / 12} ft ${inch % 12} in"
+    }
+    if i == 1 { return dist(v, w.inches) }
+    if i == 4 { return "${degrees(v)} back" }
+    if v < 0.5 { ends[i].0.clone() } else if v > hi - 0.5 { ends[i].1.clone() } else { "${dist(v, w.inches)} ${ends[i].2}" }
+}
+
+/// Brings every reading on the page up to date.
+priv fn refresh(mut w: World) needs { Js } {
+    w.moved = true
+    wake(mut w)
+    for i in 0..SLIDERS {
+        let (lo, hi, v, _) = limits(w, i)
+        let e = element("s$i")
+        Js.set_min(e, lo)
+        Js.set_max(e, hi)
+        Js.set_value(e, v)
+        let at = ""
+        std.text.push_f64(mut at, if hi > lo { (v - lo) / (hi - lo) * 100.0 } else { 0.0 }, 1)
+        styled(e, "--at", "$at%")
+        let text = slider_text(w, i, v, hi)
+        Js.set_attribute(e, "aria-valuetext", text)
+        Js.set_disabled(e, if hi <= lo { 1 } else { 0 })
+        Js.drop(e)
+        write("o$i", text)
+        for (id, stop) in [("l$i", v <= lo + 0.01), ("m$i", v >= hi - 0.01)] {
+            let b = element(id)
+            Js.set_disabled(b, if stop { 1 } else { 0 })
+            Js.drop(b)
+        }
+    }
+    let info = car_info(w.index)
+    html("title", "<small>${info.make} · ${info.years}</small>${info.name}")
+    for (i, b) in [(0u64, 0.92f64), (1, 1.0), (2, 1.12)] { pressed("build$i", std.f64.abs(w.body.build - b) < 0.03) }
+    for i in 0..3 { pressed("foot$i", w.want.foot == i.to_f64()) }
+    flag("foot2", "gone", w.car.manual < 0.5)
+    pressed("unit0", !w.inches)
+    pressed("unit1", w.inches)
+    pressed("body", w.closed)
+    if w.car.sunroof_headroom > 0.0 {
+        let on = if w.want.sunroof == 1.0 { "true" } else { "false" }
+        html("roof", "<button type='button' class='switch' role='switch' aria-checked='$on' data-a='roof'><i></i>This car has a sunroof</button>")
+    } else {
+        html("roof", "<p class='hint'>No separate sunroof figure is published for this car. Check one in person.</p>")
+    }
+    let r = report(w.car, w.body, w.want, w.inches)
+    write("points", "${r.score}")
+    write("studio-height", driver_size(w.body))
+    write("body", if w.closed { "Cutaway" } else { "Full body" })
+    write("mini", "${r.score}")
+    attr("mini", "class", "mini l${r.level}")
+    let turn = ""
+    std.text.push_f64(mut turn, r.score.to_f64() * 2.4 - 120.0, 1)
+    let needle = element("needle")
+    styled(needle, "transform", "rotate(${turn}deg)")
+    Js.drop(needle)
+    html("verdict", "<p class='l${r.level}'>${level_icon(r.level)}<b>${r.verdict}</b></p><p>${r.summary}</p>")
+    let rows = ""
+    for level in [2u64, 1, 0] { for f in r.findings { if f.level == level { rows.push(finding_html(f)) } } }
+    html("findings", rows)
+    for i in 0..CHECKS {
+        let f = r.findings[i]
+        w.levels[i] = f.level
+        let e = element("t$i")
+        Js.set_attribute(e, "class", "tag l${f.level}")
+        Js.set_html(e, "<i></i>${f.name} <b>${f.value}</b>")
+        Js.drop(e)
+    }
+}
+
+priv fn pick_view(mut w: World, view: u64) needs { Js } {
+    w.view = view
+    let was = w.seated
+    w.seated = view == 3
+    w.goal = view_rig(view)
+    if w.seated || was || w.calm { w.rig = w.goal }
+    for i in 0..4 { pressed("view$i", i == view) }
+    w.moved = true
+    wake(mut w)
+}
+
+priv fn pick_tab(mut w: World, tab: u64) needs { Js } {
+    w.tab = tab
+    for i in 0..3 { pressed("tab$i", i == tab) }
+    let document = Js.document(1)
+    let page = Js.body(document)
+    Js.set_attribute(page, "data-tab", "$tab")
+    Js.drop(page)
+    Js.drop(document)
+}
+
+priv fn pick_car(mut w: World, index: u32) needs { Js } {
+    w.index = index
+    w.car = car_at(index)
+    let keep = Setup { foot: if w.car.manual < 0.5 && w.want.foot == 2.0 { 0.0 } else { w.want.foot }, sunroof: if w.car.sunroof_headroom > 0.0 { w.want.sunroof } else { 0.0 }, ..w.want }
+    w.want = best_setup(w.car, w.body, keep)
+    ask_for_body(mut w)
+    refresh(mut w)
+    if w.sheet == 1 { show_sheet(mut w, 1) }
+    later(mut w)
+}
+
+priv fn step_car(mut w: World, by: u64) needs { Js } {
+    let n = w.ranks.len()
+    for i in 0..n {
+        if w.ranks[i].car == w.index {
+            let to = w.ranks[(i + by) % n].car
+            pick_car(mut w, to)
+            return
+        }
+    }
+}
+
+priv fn show_sheet(mut w: World, which: u64) needs { Js } {
+    w.sheet = which
+    let text = match which {
+        0 => compare_html(w.ranks, w.body, w.index)
+        1 => measure_html(w.car, w.index, w.inches)
+        _ => about_html()
+    }
+    html("sheet-body", text)
+    let e = element("sheet")
+    Js.toggle_hidden(e, "hidden", 0)
+    Js.drop(e)
+}
+
+priv fn close_sheet(mut w: World) needs { Js } {
+    if w.sheet == 9 { return }
+    w.sheet = 9
+    let e = element("sheet")
+    Js.toggle_hidden(e, "hidden", 1)
+    Js.drop(e)
+}
+
+// ---- The opt-in camera pass --------------------------------------------------------------------
+
+const TOUR_MS: f64 = 10500.0
+
+priv fn showcase(mut w: World, on: bool) needs { Js } {
+    let doc = Js.document(1)
+    let page = Js.body(doc)
+    let classes = Js.class_list(page)
+    Js.toggle(classes, "on-air", if on { 1 } else { 0 })
+    for h in [classes, page, doc] { Js.drop(h) }
+    show("tour", on)
+    if on {
+        close_sheet(mut w)
+        w.tour = .Some(0.0)
+        let card = result_card(Subject { index: w.index, car: w.car, setup: w.want }, w.body, w.inches)
+        let r = card.result
+        let head = r.findings[0]
+        let knees = r.findings[1]
+        html("tour-title", "${card.name}<span>${driver_size(w.body)} driver · ${card.detail}</span>")
+        html("telemetry", "<div class='l${r.level}'><b>${r.score}/100</b>${r.verdict}</div><div class='l${head.level}'><b>${head.value}</b>Head to roof</div><div class='l${knees.level}'><b>${knees.value}</b>Knees to wheel</div><small>Fit estimates · Body adapted from vinish.dev (CC BY 4.0)</small>")
+    } else {
+        w.tour = .None
+    }
+    let button = element(if on { "stop" } else { "play" })
+    Js.focus(button)
+    Js.drop(button)
+    w.moved = true
+    wake(mut w)
+}
+
+/// The camera pass only changes the shot, never the driver's setup or the interactive rig.
+priv fn broadcast(car: Car, index: u32, viewport: Camera, seconds: f64) -> (Camera, f64) {
+    let fit = fitting(car, body_of(index))
+    let t = std.f64.min(seconds, TOUR_MS * 0.001 - seconds)
+    let side = ease(clamp(t / 3.6, 0.0, 1.0))
+    let reveal = ease(clamp((t - 0.55) / 1.65, 0.0, 1.0))
+    let close = ease(clamp((t - 2.4) / 2.75, 0.0, 1.0))
+    let centre = (fit.nose + fit.tail) * 500.0
+    let aspect = viewport.width / viewport.height
+    let wide = std.f64.max(car.length * 1.18 / aspect, car.height * 2.1)
+    let tight = std.f64.max(2160.0 / aspect, 2170.0)
+    let target = v3(lerp(centre, -660.0, close), lerp(fit.ground * 1000.0 + car.height * 0.46, 490.0, close), -340.0 * close)
+    let rig = Camera {
+        seated: false, yaw: lerp(-37.0, -90.0, side), pitch: lerp(12.0, 3.0, side),
+        distance: lerp(wide, tight, close) * 0.5 / std.f64.tan(rad(14.0)), target: target, fov: 28.0, ..viewport
+    }
+    (rig, lerp(-1.1, (driver_z(car) - 232.0) * 0.001, reveal))
+}
+
+// ---- Share studio ------------------------------------------------------------------------------
+
+priv fn share(mut w: World, pair: bool) needs { Js } {
+    if !w.sharing {
+        close_sheet(mut w)
+        if w.waiting > 0 { settle(mut w) }
+        let dialog = element("share")
+        Js.show_modal(dialog)
+        Js.drop(dialog)
+        w.sharing = true
+    }
+    if pair && w.duel.is_none() {
+        let a = Entry { index: w.index, glass: w.want.sunroof > 0.5 && car_at(w.index).sunroof_headroom > 0.0 }
+        let b = Entry { index: if a.index == 11 { 13 } else { 11 }, glass: false }
+        w.duel = .Some(Duel { left: a, right: b })
+    }
+    pressed("solo", !pair)
+    pressed("pair", pair)
+    show("match", pair)
+    let place = Js.location(1)
+    let buffer: [u8; 2048] = [0; 2048]
+    let n = Js.read_href(place, mut buffer)
+    Js.drop(place)
+    w.link = taken(buffer, n)
+    w.cards.clear()
+    if pair && w.duel is .Some(d) {
+        html("first", options_for(d.left, d.right))
+        html("second", options_for(d.right, d.left))
+        let base = w.link.split("?")[0].clone()
+        w.link = "$base?${driver_query(w.body)}&duel=${d.left.key()},${d.right.key()}"
+        for e in [d.left, d.right] {
+            w.cards.push(result_card(e.fit(w.body), w.body, w.inches))
+        }
+    } else {
+        let subject = Subject { index: w.index, car: w.car, setup: w.want }
+        w.cards.push(result_card(subject, w.body, w.inches))
+    }
+    w.post = caption(w.cards, w.body)
+    write("caption", w.post)
+    let intent = "https://twitter.com/intent/tweet?text=${query_value(w.post)}"
+    let hosted = w.link.starts_with("https://") && !w.link.starts_with("https://localhost") && !w.link.starts_with("https://127.") && !w.link.starts_with("https://[::1]")
+    if hosted { intent.push("&url=${query_value(w.link)}") }
+    attr("tweet", "href", intent)
+    let note = if hosted { "The draft includes a link with your measurements." } else { "The draft omits this local or HTTP link." }
+    write("share-note", "Save the image and attach it on X. $note")
+    show("manual-copy", false)
+    show("poster", false)
+    show("printing", true)
+    write("printing", "Rendering the cutaway…")
+    let button = element("save")
+    Js.set_disabled(button, 1)
+    Js.drop(button)
+    for i in 0..w.cards.len() {
+        let b = body_of(w.cards[i].subject.index)
+        request_body(mut w, b)
+    }
+    w.print_pending = true
+    try_print(mut w)
+}
+
+priv fn change_entry(mut w: World, event: u32, side: str) needs { Js } {
+    let .Some(d) = w.duel else { return }
+    let target = Js.target(event)
+    let buffer: [u8; 96] = [0; 96]
+    let n = Js.read_value(target, mut buffer)
+    Js.drop(target)
+    let .Some(e) = entry_for(taken(buffer, n)) else { return }
+    w.duel = .Some(if side == "0" { Duel { left: e, ..d } } else { Duel { right: e, ..d } })
+    share(mut w, true)
+}
+
+priv fn dismiss(mut w: World) needs { Js } {
+    let dialog = element("share")
+    Js.close(dialog)
+    Js.drop(dialog)
+    w.sharing = false
+    w.print_pending = false
+    w.cards.clear()
+    w.duel = .None
+}
+
+priv fn try_print(mut w: World) needs { Js } {
+    if !w.print_pending { return }
+    let failed = w.broken || w.gpu.is_none()
+    let ready = w.fonts_ready && w.driver.is_some()
+    if w.gpu is .Some(g) { ready = ready && g.sky > 0 }
+    for card in w.cards {
+        let b = body_of(card.subject.index)
+        if !w.asked[b] { failed = true }
+        if w.bodies[b].is_none() { ready = false }
+    }
+    if failed {
+        w.print_pending = false
+        write("printing", "Image unavailable. Check WebGL and your connection, then reload. You can still share the numbers.")
+        write("share-note", "Copy the text or open a draft on X. Shared links include your measurements.")
+        return
+    }
+    if !ready { return }
+    w.print_pending = false
+    let canvas = element("poster")
+    let ctx = Js.context(canvas, "2d")
+    let pair = w.cards.len() == 2
+    let longest = 0.0
+    let alt = ""
+    for a in w.cards {
+        longest = std.f64.max(longest, a.subject.car.length)
+        alt.push("${a.name}, ${a.detail}: ${a.result.score}/100. Head to roof: ${a.result.findings[0].value}. ")
+    }
+    Js.set_attribute(canvas, "aria-label", "${driver_size(w.body)} driver. $alt")
+    print_title(ctx, w.body, pair)
+    // WebGL discards its back buffer after the frame. Copy each cutaway synchronously,
+    // then restore the interactive camera before the browser composites the page.
+    for i in 0..w.cards.len() {
+        let s = w.cards[i].subject
+        let c = print_camera(s, longest * 1.14, pair)
+        let x = i.to_f64() * 800.0
+        let _ = render_scene(mut w, s, c, 1.0, .Some((driver_z(s.car) - 232.0) * 0.001))
+        Js.draw_image(ctx, w.canvas, x, if pair { 217.0 } else { 158.0 })
+        print_result(ctx, w.cards[i], x, pair)
+    }
+    Js.drop(ctx)
+    Js.drop(canvas)
+    paint(mut w, 1.0)
+    show("printing", false)
+    show("poster", true)
+    let button = element("save")
+    Js.set_disabled(button, 0)
+    Js.drop(button)
+}
+
+priv fn download(w: World) needs { Js } {
+    let poster = element("poster")
+    let url = Js.image_url(poster)
+    let doc = Js.document(1)
+    let a = Js.create(doc, "a")
+    let name = "cartan"
+    for card in w.cards {
+        let e = Entry { index: card.subject.index, glass: card.subject.setup.sunroof > 0.5 }
+        name.push("-${e.key()}")
+    }
+    Js.set_attribute(a, "download", "$name.png")
+    Js.set_href(a, url)
+    Js.click(a)
+    for h in [a, doc, url, poster] { Js.drop(h) }
+}
+
+priv fn copy_text(w: World, link: bool) needs { Js } {
+    let nav = Js.navigator(1)
+    let board = Js.clipboard(nav)
+    Js.drop(nav)
+    let text = if link { w.link.clone() } else { w.post.clone() }
+    write("manual-copy", text)
+    show("manual-copy", board == 0)
+    if board == 0 {
+        write("share-note", "Select the text below to copy it manually.")
+        return
+    }
+    let promise = Js.write_text(board, text)
+    Js.watch(promise, if link { LINK_COPIED } else { POST_COPIED }, COPY_FAILED)
+    Js.drop(promise)
+    Js.drop(board)
+}
+
+// ---- Input -------------------------------------------------------------------------------------
+
+priv fn digits_after(action: str, word: str) -> Option<u64> {
+    if !action.starts_with(word) || action.len() == word.len() { return .None }
+    let tail: str = action[word.len()..]
+    (try std.num.parse_u64(tail)).ok()
+}
+
+priv fn act(mut w: World, action: str) needs { Js } {
+    if digits_after(action, "less") is .Some(i) {
+        let (_, _, v, step) = limits(w, i)
+        slide(mut w, i, v - step)
+    } else if digits_after(action, "more") is .Some(i) {
+        let (_, _, v, step) = limits(w, i)
+        slide(mut w, i, v + step)
+    } else if digits_after(action, "view") is .Some(i) {
+        pick_view(mut w, i)
+    } else if digits_after(action, "tab") is .Some(i) {
+        pick_tab(mut w, i)
+    } else if digits_after(action, "car") is .Some(i) {
+        close_sheet(mut w)
+        pick_car(mut w, i.to_u32())
+    } else if digits_after(action, "sheet") is .Some(i) {
+        if w.sheet == i { close_sheet(mut w) } else { show_sheet(mut w, i) }
+    } else if digits_after(action, "build") is .Some(i) {
+        w.body = Body { build: [0.92f64, 1.0, 1.12][i], ..w.body }
+        refresh(mut w)
+        later(mut w)
+    } else if digits_after(action, "foot") is .Some(i) {
+        w.want = Setup { foot: i.to_f64(), ..w.want }
+        refresh(mut w)
+        later(mut w)
+    } else if digits_after(action, "unit") is .Some(i) {
+        w.inches = i == 1
+        store("units", if w.inches { "in" } else { "cm" })
+        refresh(mut w)
+        settle(mut w)
+        if w.sheet == 1 { show_sheet(mut w, 1) }
+    } else if action == "best" {
+        w.want = best_setup(w.car, w.body, w.want)
+        refresh(mut w)
+        later(mut w)
+    } else if action == "roof" {
+        w.want = Setup { sunroof: 1.0 - w.want.sunroof, ..w.want }
+        refresh(mut w)
+        later(mut w)
+    } else if action == "body" {
+        w.closed = !w.closed
+        refresh(mut w)
+    } else if action == "next" {
+        step_car(mut w, 1)
+    } else if action == "prev" {
+        let n = w.ranks.len()
+        step_car(mut w, n - 1)
+    } else if action == "close" {
+        close_sheet(mut w)
+    } else if action == "reset" {
+        w.car = car_at(w.index)
+        recut(mut w)
+    } else if action == "tour" {
+        showcase(mut w, true)
+    } else if action == "focus" {
+        w.focus = !w.focus
+        let doc = Js.document(1)
+        let page = Js.body(doc)
+        Js.set_attribute(page, "class", if w.focus { "focus" } else { "" })
+        Js.drop(page)
+        Js.drop(doc)
+        pressed("focus", w.focus)
+        write("focus", if w.focus { "Controls" } else { "Focus" })
+        w.moved = true
+        wake(mut w)
+    } else if action == "share" || action == "duel" {
+        share(mut w, action == "duel")
+    } else if action == "dismiss" {
+        dismiss(mut w)
+    } else if action == "save" {
+        download(w)
+    } else if action == "copyPost" || action == "copyLink" {
+        copy_text(w, action == "copyLink")
+    }
+}
+
+/// The cabin's own numbers changed: fit the body, the levers and the sheet again.
+priv fn recut(mut w: World) needs { Js } {
+    let a: [f64; 8] = [0.0; 8]
+    setup_write(w.want, mut a)
+    w.want = setup_read(w.car, a)
+    refresh(mut w)
+    show_sheet(mut w, 1)
+    later(mut w)
+}
+
+priv fn attribute_of(e: u32, css: str, name: str) -> str needs { Js } {
+    let t = Js.target(e)
+    let hit = Js.closest(t, css)
+    Js.drop(t)
+    if hit == 0 { return "" }
+    let buffer: [u8; 64] = [0; 64]
+    let n = Js.attribute(hit, name, mut buffer)
+    Js.drop(hit)
+    taken(buffer, n)
+}
+
+priv fn target_number(e: u32) -> f64 needs { Js } {
+    let t = Js.target(e)
+    let v = Js.number(t)
+    Js.drop(t)
+    v
+}
+
+priv fn camera(w: World) -> Camera needs { Js } {
+    let cw = std.f64.max(Js.client_width(w.canvas), 1.0)
+    let ch = std.f64.max(Js.client_height(w.canvas), 1.0)
+    // Narrow views step back so the cabin still fits across.
+    let back = std.f64.max(1.0, 1.35 / (cw / ch))
+    Camera { seated: w.seated, yaw: w.rig.yaw, pitch: w.rig.pitch, distance: w.rig.distance * back, target: w.rig.target, fov: w.rig.fov, width: cw, height: ch }
+}
+
+priv fn under(w: World, x: f64, y: f64, slack: f64) -> u64 needs { Js } {
+    if w.focus { return 0 }
+    let c = camera(w)
+    let p = solve(w.car, w.shown_body, w.shown)
+    let l = lens(c, p.eye)
+    let sx = x / c.width * 2.0 - 1.0
+    let sy = 1.0 - y / c.height * 2.0
+    let dir = l.fwd.add(l.right.scale(sx / l.fx)).add(l.up.scale(sy / l.fy)).unit()
+    part_under(w.car, w.shown, p, l.eye, dir, slack)
+}
+
+const PART_TIPS: [str; 9] = ["", "Drag to slide and lift the seat", "Drag to recline", "Drag to raise the head restraint", "Drag to move the wheel", "Seat slide bar", "Seat height lever", "Backrest knob", "Wheel release lever"]
+
+priv fn light_up(mut w: World, part: u64, x: f64, y: f64) needs { Js } {
+    if part != w.hot {
+        w.hot = part
+        styled(w.canvas, "cursor", if part > 0 { "grab" } else { "" })
+        w.moved = true
+        wake(mut w)
+    }
+    let tip = element("tip")
+    Js.toggle_hidden(tip, "hidden", if part == 0 || w.grabbed > 0 { 1 } else { 0 })
+    if part > 0 {
+        Js.set_text(tip, PART_TIPS[part])
+        styled(tip, "transform", "translate(${std.f64.round(x + 16.0).to_i64()}px, ${std.f64.round(y + 18.0).to_i64()}px)")
+    }
+    Js.drop(tip)
+}
+
+priv fn zoom(mut w: World, by: f64) needs { Js } {
+    if w.seated {
+        w.goal = Rig { fov: clamp(w.goal.fov * by, 35.0, 100.0), ..w.goal }
+    } else {
+        w.goal = Rig { distance: clamp(w.goal.distance * by, 1500.0, 14000.0), ..w.goal }
+    }
+    w.moved = true
+    wake(mut w)
+}
+
+priv fn turn(mut w: World, dx: f64, dy: f64) needs { Js } {
+    if w.seated {
+        w.goal = Rig { yaw: clamp(w.goal.yaw + dx * 0.16, -150.0, 150.0), pitch: clamp(w.goal.pitch - dy * 0.16, -75.0, 70.0), ..w.goal }
+    } else {
+        w.goal = Rig { yaw: w.goal.yaw + dx * 0.32, pitch: clamp(w.goal.pitch + dy * 0.28, -1.0, 88.0), ..w.goal }
+        for i in 0..4 { pressed("view$i", false) }
+    }
+    w.moved = true
+    wake(mut w)
+}
+
+priv fn event(mut w: World, id: u32, e: u32) needs { Js } {
+    if w.tour.is_some() && id != ON_RESIZE {
+        if id == ON_KEY {
+            let key: [u8; 32] = [0; 32]
+            let n = Js.read_key(e, mut key)
+            if taken(key, n) != "Escape" { return }
+        } else if id != ON_CLICK && id != ON_BACK { return }
+        showcase(mut w, false)
+        if id != ON_BACK { return }
+    }
+    if id == ON_CANCEL {
+        Js.prevent(e)
+        dismiss(mut w)
+    } else if id == ON_CLICK {
+        let action = attribute_of(e, "[data-a]", "data-a")
+        if action != "" { act(mut w, action) }
+    } else if id == ON_INPUT {
+        let which = attribute_of(e, "[data-s]", "data-s")
+        if which != "" { slide(mut w, std.num.parse_u64(which) ?? 0, target_number(e)) }
+    } else if id == ON_CHANGE {
+        let side = attribute_of(e, "[data-match]", "data-match")
+        if side != "" { change_entry(mut w, e, side); return }
+        let which = attribute_of(e, "[data-f]", "data-f")
+        if which != "" { measure(mut w, std.num.parse_u64(which) ?? 0, target_number(e)) }
+    } else if id == ON_KEY {
+        key(mut w, e)
+    } else if id == ON_WHEEL {
+        Js.prevent(e)
+        zoom(mut w, std.f64.exp(Js.delta_y(e) * (if Js.ctrl(e) == 1 { 0.006 } else { 0.0011 })))
+    } else if id == ON_RESIZE {
+        w.moved = true
+        wake(mut w)
+    } else if id == ON_BACK {
+        if w.sharing { dismiss(mut w) }
+        read_address(mut w)
+        ask_for_body(mut w)
+        settle(mut w)
+        if w.duel.is_some() { share(mut w, true) }
+    } else {
+        pointer(mut w, id, e)
+    }
+}
+
+priv fn measure(mut w: World, i: u64, typed: f64) needs { Js } {
+    if i >= CAR_FIELDS || !std.f64.is_finite(typed) {
+        show_sheet(mut w, 1)
+        return
+    }
+    let asked = if w.inches { typed * 25.4 } else { typed * 10.0 }
+    let dims = car_numbers(w.car)
+    dims[i] = asked
+    w.car = car_clean(car_read(dims))
+    let got = car_numbers(w.car)[i]
+    recut(mut w)
+    let field = element("f$i")
+    if field > 0 {
+        Js.focus(field)
+        Js.drop(field)
+    }
+    if std.f64.abs(got - asked) > 0.05 { say("That’s outside what a passenger car can be, so it’s set to ${dist(got, w.inches)}.") }
+}
+
+priv fn key(mut w: World, e: u32) needs { Js } {
+    let buffer: [u8; 32] = [0; 32]
+    let n = Js.read_key(e, mut buffer)
+    let name = taken(buffer, n)
+    if w.sharing {
+        if name == "Escape" { Js.prevent(e); dismiss(mut w) }
+        return
+    }
+    let t = Js.target(e)
+    let tag: [u8; 32] = [0; 32]
+    let m = Js.read_tag(t, mut tag)
+    Js.drop(t)
+    let on = taken(tag, m)
+    if name == "Escape" {
+        if w.sheet == 9 && w.focus { act(mut w, "focus") } else { close_sheet(mut w) }
+        return
+    }
+    if Js.ctrl(e) == 1 || Js.meta(e) == 1 { return }
+    if on == "INPUT" {
+        // Arrow keys move a slider by a useful step rather than a hundredth of its range.
+        let which = attribute_of(e, "[data-s]", "data-s")
+        let up = name == "ArrowRight" || name == "ArrowUp"
+        if which != "" && (up || name == "ArrowLeft" || name == "ArrowDown") {
+            let i = std.num.parse_u64(which) ?? 0
+            let (_, _, v, step) = limits(w, i)
+            slide(mut w, i, if up { v + step } else { v - step })
+            Js.prevent(e)
+        }
+        return
+    }
+    let done = true
+    if name == "q" { act(mut w, "prev") } else if name == "e" { act(mut w, "next") } else if name == "f" { act(mut w, "best") } else if name == "b" { act(mut w, "body") } else if name == "1" { pick_view(mut w, 0) } else if name == "2" { pick_view(mut w, 1) } else if name == "3" { pick_view(mut w, 2) } else if name == "4" { pick_view(mut w, 3) } else if on != "CANVAS" { done = false } else if name == "ArrowLeft" { turn(mut w, -30.0, 0.0) } else if name == "ArrowRight" { turn(mut w, 30.0, 0.0) } else if name == "ArrowUp" { turn(mut w, 0.0, 30.0) } else if name == "ArrowDown" { turn(mut w, 0.0, -30.0) } else if name == "+" || name == "=" { zoom(mut w, 0.88) } else if name == "-" { zoom(mut w, 1.136) } else { done = false }
+    if done { Js.prevent(e) }
+}
+
+priv fn pointer(mut w: World, id: u32, e: u32) needs { Js } {
+    let x = Js.offset_x(e)
+    let y = Js.offset_y(e)
+    let who = Js.pointer(e)
+    let at: Option<u64> = .None
+    for i in 0..w.fingers.len() { if w.fingers[i].id == who { at = .Some(i) } }
+    if id == ON_DOWN {
+        if Js.button(e) != 0 { return }
+        Js.capture(w.canvas, who)
+        Js.focus(w.canvas)
+        w.fingers.push(Finger { id: who, x: x, y: y })
+        if w.fingers.len() == 1 {
+            w.grabbed = under(w, x, y, 8.0)
+            light_up(mut w, w.grabbed, x, y)
+            styled(w.canvas, "cursor", "grabbing")
+        } else {
+            w.grabbed = 0
+            w.spread = 0.0
+        }
+        return
+    }
+    if id == ON_UP {
+        if at is .Some(i) { let _ = w.fingers.swap_remove(i) ?? Finger { id: 0, x: 0.0, y: 0.0 } }
+        w.spread = 0.0
+        if w.fingers.is_empty() {
+            if w.grabbed > 0 { later(mut w) }
+            w.grabbed = 0
+            w.hot = 99
+            light_up(mut w, 0, x, y)
+        }
+        return
+    }
+    let .Some(i) = at else {
+        light_up(mut w, under(w, x, y, 4.0), x, y)
+        return
+    }
+    let dx = x - w.fingers[i].x
+    let dy = y - w.fingers[i].y
+    w.fingers[i] = Finger { id: who, x: x, y: y }
+    if w.fingers.len() == 2 {
+        let a = w.fingers[0]
+        let b = w.fingers[1]
+        let now = std.f64.hypot(a.x - b.x, a.y - b.y)
+        if w.spread > 0.0 && now > 0.0 { zoom(mut w, w.spread / now) }
+        w.spread = now
+    } else if w.grabbed > 0 {
+        w.want = drag(w.car, w.body, w.want, camera(w), w.grabbed, dx, dy)
+        w.shown = w.want
+        refresh(mut w)
+    } else {
+        turn(mut w, dx, dy)
+    }
+}
+
+// ---- Frames ------------------------------------------------------------------------------------
+
+/// Moves `a` toward `b`, and reports whether it still has a way to go.
+priv fn ease_to(mut a: f64, b: f64, k: f64, close: f64) -> bool {
+    a += (b - a) * k
+    if std.f64.abs(b - a) < close {
+        a = b
+        false
+    } else { true }
+}
+
+priv fn travel(mut w: World, dt: f64) -> bool {
+    let k = if w.calm { 1.0 } else { 1.0 - std.f64.exp(-dt * 9.0) }
+    let c = if w.calm { 1.0 } else { 1.0 - std.f64.exp(-dt * 5.5) }
+    let busy = false
+    let s = w.shown
+    if ease_to(mut s.track, w.want.track, k, 0.2) { busy = true }
+    if ease_to(mut s.lift, w.want.lift, k, 0.1) { busy = true }
+    if ease_to(mut s.recline, w.want.recline, k, 0.02) { busy = true }
+    if ease_to(mut s.reach, w.want.reach, k, 0.1) { busy = true }
+    if ease_to(mut s.rake, w.want.rake, k, 0.1) { busy = true }
+    if ease_to(mut s.restraint, w.want.restraint, k, 0.2) { busy = true }
+    s.foot = w.want.foot
+    s.sunroof = w.want.sunroof
+    w.shown = s
+    let b = w.shown_body
+    if ease_to(mut b.stature, w.body.stature, k, 0.3) { busy = true }
+    if ease_to(mut b.inseam, w.body.inseam, k, 0.3) { busy = true }
+    if ease_to(mut b.build, w.body.build, k, 0.001) { busy = true }
+    w.shown_body = b
+    let open = if w.closed || w.seated { -1.6 } else { (driver_z(w.car) - 232.0) * 0.001 }
+    if w.seated { w.cut = -1.6 } else if ease_to(mut w.cut, open, c, 0.002) { busy = true }
+    let r = w.rig
+    if ease_to(mut r.yaw, w.goal.yaw, c, 0.02) { busy = true }
+    if ease_to(mut r.pitch, w.goal.pitch, c, 0.02) { busy = true }
+    if ease_to(mut r.distance, w.goal.distance, c, 1.0) { busy = true }
+    if ease_to(mut r.fov, w.goal.fov, c, 0.02) { busy = true }
+    if ease_to(mut r.target.x, w.goal.target.x, c, 0.5) { busy = true }
+    if ease_to(mut r.target.y, w.goal.target.y, c, 0.5) { busy = true }
+    if ease_to(mut r.target.z, w.goal.target.z, c, 0.5) { busy = true }
+    w.rig = r
+    busy
+}
+
+priv fn frame(mut w: World, now: f64) needs { Js } {
+    let fresh = w.last == 0.0
+    let dt = if fresh { 0.016 } else { clamp((now - w.last) * 0.001, 0.001, 0.05) }
+    if !fresh { w.pace = lerp(w.pace, std.f64.min(now - w.last, 60.0), 0.15) }
+    w.last = now
+    if w.tour == .Some(0.0) { w.tour = .Some(now) }
+    if w.tour is .Some(start) {
+        if !w.calm && now - start >= TOUR_MS { showcase(mut w, false) }
+    }
+    let busy = if w.tour.is_some() { !w.calm } else { travel(mut w, dt) }
+    // Trade sharpness for speed while things move, then draw one full frame once they rest.
+    let moving = busy || !w.fingers.is_empty()
+    if moving && w.pace > 19.0 && w.detail > 0.55 {
+        w.detail -= 0.15
+        w.pace = 14.0
+    }
+    let rest = !moving && w.detail < 1.0
+    if rest { w.moved = true }
+    let detail = if rest { 1.0 } else { w.detail }
+    if w.moved || busy {
+        w.moved = false
+        paint(mut w, detail)
+        if w.tour.is_none() { place_tags(w) }
+    }
+    if rest { w.detail = 1.0 }
+    if moving { Js.frame() } else { w.running = false }
+}
+
+priv fn runs_of(b: Body3, paint: Rgb, inside: bool) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for p in b.model.prims {
+        let m = b.model.materials[p.material]
+        let painted = m.name.starts_with("Paint")
+        out.push(Run {
+            first: p.first.to_u32(), count: p.count.to_u32(), color: if painted { paint } else { m.color },
+            alpha: if m.see_through { if inside { m.alpha * 0.25 } else { m.alpha } } else { 1.0 }, metal: m.metal, rough: m.rough, coat: m.coat, glow: m.glow,
+            base: pick(b.textures, m.base), bump: pick(b.textures, m.bump), surface: pick(b.textures, m.surface),
+            light: pick(b.textures, m.light), cut: m.cut, hot: 0.0, shadow: true,
+        })
+    }
+    out
+}
+
+priv fn pick(all: Vec<u32>, i: u64) -> u32 { if i == 0 || i > all.len() { 0 } else { all[i - 1] } }
+
+priv fn paint(mut w: World, detail: f64) needs { Js } {
+    if w.gpu.is_none() || w.broken { return }
+    let ratio = std.f64.min(Js.pixel_ratio(1), 2.0) * detail
+    let c = camera(w)
+    if w.tour is .Some(start) {
+        let t = if w.calm { 5.25 } else { (w.last - start) * 0.001 }
+        let (shot, cut) = broadcast(w.car, w.index, c, t)
+        let s = Subject { index: w.index, car: w.car, setup: w.want }
+        let _ = render_scene(mut w, s, shot, ratio, .Some(cut))
+        return
+    }
+    let s = Subject { index: w.index, car: w.car, setup: w.shown }
+    let ready = render_scene(mut w, s, c, ratio, .None)
+    flag("loading", "off", ready)
+    if ready {
+        let button = element("play")
+        Js.set_disabled(button, 0)
+        Js.drop(button)
+    }
+}
+
+priv fn render_scene(mut w: World, s: Subject, c: Camera, ratio: f64, clean_cut: Option<f64>) -> bool needs { Js } {
+    let .Some(g) = std.mem.replace(mut w.gpu, .None) else { return false }
+    let pw = std.f64.round(c.width * ratio).to_u32()
+    let ph = std.f64.round(c.height * ratio).to_u32()
+    if g.w != pw || g.h != ph {
+        Js.set_width(w.canvas, pw)
+        Js.set_height(w.canvas, ph)
+        g.resize(pw, ph)
+    }
+    let driver = if clean_cut.is_some() { w.body } else { w.shown_body }
+    let p = solve(s.car, driver, s.setup)
+    let which = body_of(s.index)
+    let fit = fitting(s.car, which)
+    let items: Vec<Item> = []
+    let ready = false
+    if std.mem.replace(mut w.bodies[which], .None) is .Some(b) {
+        let one = b
+        if one.fitted != .Some(s.car) {
+            let verts = fit_body(one.model, fit)
+            g.fill(one.shape, verts, one.model.index)
+            one.fitted = .Some(s.car)
+        }
+        items.push(Item { shape: one.shape, bones: bone_floats(car_bones(s.car, s.setup, p, fit)), runs: runs_of(one, paint_of(s.index), c.seated) })
+        ready = w.driver.is_some() && g.sky > 0
+        w.bodies[which] = .Some(move one)
+    }
+    if ready {
+        if w.driver is .Some(d) {
+            let run = d.run
+            items.push(Item { shape: d.shape, bones: bone_floats(driver_bones(d.bones, driver, s.setup, p, c.seated)), runs: [run] })
+        }
+        if clean_cut.is_none() && !w.focus && w.levers is .Some(shape) {
+            let m = levers(s.car, s.setup, p)
+            if !c.seated && !w.closed { gauges(mut m, p) }
+            g.fill(shape, m.verts, m.index)
+            let runs: Vec<Run> = []
+            for k in m.parts {
+                if k.part > 0 && w.closed { continue }
+                let line = k.part == 0
+                runs.push(Run {
+                    first: k.first.to_u32(), count: k.count.to_u32(), color: rgb(0.03, 0.06, 0.55), alpha: 1.0, metal: 0.0, rough: 0.35, coat: 0.6,
+                    glow: if line { rgb(1.1, 1.2, 1.4) } else { rgb(0.02, 0.07, 0.75) }, base: 0, bump: 0, surface: 0, light: 0, cut: false,
+                    hot: if k.part > 0 && k.part == w.hot { 0.8 } else { 0.0 }, shadow: !line,
+                })
+            }
+            items.push(Item { shape: shape, bones: bone_floats([still(); 32]), runs: move runs })
+        }
+        let cut = clean_cut ?? w.cut
+        g.draw(items, Shot { lens: lens(c, p.eye), ground: fit.ground, cut: cut, inside: c.seated }, true)
+    }
+    w.gpu = .Some(move g)
+    ready
+}
+
+/// Puts each reading beside the part of the body it describes, without letting them overlap.
+priv fn place_tags(w: World) needs { Js } {
+    if w.focus { return }
+    let c = camera(w)
+    let p = solve(w.car, w.shown_body, w.shown)
+    let l = lens(c, p.eye)
+    let leg = if p.left.gap < p.right.gap { p.left } else { p.right }
+    let points: [V3; 10] = [
+        p.crown.lerp(p.roof_above, 0.5), leg.on_leg.lerp(leg.on_rim, 0.5), p.left.knee, p.arm_l.elbow, p.header, p.chest,
+        p.hip.add(v3(w.car.cushion - 90.0, -60.0, 0.0)), p.arm_l.shoulder, p.hip.lerp(p.neck, 1.0).add(v3(-190.0, 60.0, 0.0)), p.hip.lerp(p.neck, 0.45).add(v3(-150.0, 0.0, 0.0)),
+    ]
+    let used: Vec<V3> = []
+    let show_all = !w.seated && !w.closed
+    for i in 0..CHECKS {
+        let e = element("t$i")
+        let at = l.pixel(c, points[i])
+        let on = show_all && at.z > 0.0 && (i < 2 || w.levels[i] == 2) && c.width > 560.0
+        Js.toggle_hidden(e, "hidden", if on { 0 } else { 1 })
+        if on {
+            let y = at.y
+            for _ in 0..6 { for q in used { if std.f64.abs(q.x - at.x) < 210.0 && std.f64.abs(q.y - y) < 30.0 { y = q.y + 31.0 } } }
+            used.push(v3(at.x, y, 0.0))
+            styled(e, "transform", "translate(${std.f64.round(at.x + 14.0).to_i64()}px, ${std.f64.round(y - 14.0).to_i64()}px)")
+        }
+        Js.drop(e)
+    }
+}

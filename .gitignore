@@ -1,0 +1,5 @@
+.DS_Store
+*.local
+.env
+.blood
+web/cartan.wasm

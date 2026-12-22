@@ -1,0 +1,142 @@
+namespace cartan
+
+priv fn view_from(yaw: f64) -> Camera {
+    Camera { seated: false, yaw: yaw, pitch: 12.0, distance: 3500.0, target: v3(-600.0, 500.0, -300.0), fov: 35.0, width: 1200.0, height: 800.0 }
+}
+
+/// The human file's bind pose, in this app's axes.
+priv fn sample_skeleton() -> Skeleton {
+    let s = Skeleton { at: [], names: [] }
+    for (n, x, y, z) in [
+        ("Hips", -0.045f64, 0.981f64, 0.004f64), ("LeftUpLeg", -0.045, 0.887, -0.094), ("LeftLeg", 0.022, 0.514, -0.138), ("LeftFoot", -0.007, 0.149, -0.158), ("LeftToeBase", 0.087, 0.032, -0.182),
+        ("RightUpLeg", -0.045, 0.887, 0.102), ("RightLeg", 0.022, 0.510, 0.146), ("RightFoot", -0.003, 0.145, 0.165), ("RightToeBase", 0.088, 0.031, 0.186), ("Spine02", -0.054, 1.102, 0.003),
+        ("Spine01", -0.063, 1.224, 0.003), ("Spine", -0.072, 1.349, 0.002), ("LeftShoulder", -0.074, 1.378, -0.038), ("LeftArm", -0.060, 1.378, -0.196), ("LeftForeArm", -0.072, 1.151, -0.311),
+        ("LeftHand", -0.038, 0.948, -0.472), ("neck", -0.078, 1.429, 0.001), ("Head", -0.084, 1.507, 0.0), ("head_end", -0.05, 1.535, -0.02), ("headfront", 0.092, 1.507, 0.0),
+        ("RightShoulder", -0.074, 1.378, 0.040), ("RightArm", -0.060, 1.378, 0.196), ("RightForeArm", -0.072, 1.147, 0.330), ("RightHand", -0.039, 0.948, 0.476),
+    ] {
+        s.names.push(n.clone())
+        s.at.push(v3(x, y, z))
+    }
+    s
+}
+
+priv fn lands(b: Frame, from: V3, to: V3, by: f64) -> bool { b.at(from.x, from.y, from.z).sub(to.scale(0.001)).size() < by }
+
+test "the skinned driver matches the solver at every measured joint" {
+    let sk = sample_skeleton()
+    for i in 0..CAR_COUNT {
+        let car = car_at(i)
+        for h in [1500.0f64, 1780.0, 2030.0, 2250.0] {
+            let body = Body { stature: h, inseam: default_inseam(h), build: 1.0 }
+            let s = best_setup(car, body, stock(car))
+            let p = solve(car, body, s)
+            let b = driver_bones(sk, body, s, p, false)
+            // The crown is what the headroom check measures.
+            assert lands(b[sk.find("Head")], v3(-0.084, 1.78, 0.0), p.crown, 0.002)
+            for (n, to) in [("LeftUpLeg", p.left.hip), ("LeftLeg", p.left.knee), ("LeftArm", p.arm_l.shoulder), ("LeftForeArm", p.arm_l.elbow), ("LeftHand", p.arm_l.wrist), ("RightLeg", p.right.knee), ("RightHand", p.arm_r.wrist)] {
+                assert lands(b[sk.find(n)], sk.at[sk.find(n)], to, 0.002)
+            }
+            // Neighbouring bones agree on the joint they share, so the skin does not tear.
+            assert lands(b[sk.find("LeftUpLeg")], sk.at[sk.find("LeftLeg")], p.left.knee, 0.002)
+            assert lands(b[sk.find("LeftArm")], sk.at[sk.find("LeftForeArm")], p.arm_l.elbow, 0.002)
+        }
+    }
+}
+
+test "a bent body keeps the figures that matter" {
+    for i in 0..CAR_COUNT {
+        let car = car_at(i)
+        let f = fitting(car, body_of(i))
+        let a = f.a
+        let hip = rear_hip(car)
+        // Headliner over the driver, floor under the heels, wheels a wheelbase apart, width.
+        assert near(f.place(v3(-0.5, a.lining, 0.0)).y, roof_y(car, false, hip.x - 170.0) * 0.001, 0.001)
+        assert near(f.place(v3(a.heel, a.floor, 0.0)).y, 0.0, 0.001) && near(f.place(v3(a.heel, a.floor, 0.0)).x, 0.0, 0.001)
+        assert near(f.axle_f - f.axle_r, car.wheelbase * 0.001, 0.001)
+        assert near(f.nose - f.tail, car.length * 0.001, 0.001)
+        assert near(f.place(v3(0.0, 0.8, a.half)).z * 2000.0, car.width, 0.1)
+        assert near(f.place(v3(-0.5, a.outer, 0.0)).y - f.ground, car.height * 0.001, 0.002)
+    }
+}
+
+test "a dragged seat follows the pointer from either side" {
+    let car = car_at(0)
+    let s = Setup { track: 120.0, lift: 25.0, ..stock(car) }
+    for yaw in [-90.0f64, 90.0, -130.0] {
+        let c = view_from(yaw)
+        let l = lens(c, v3(0.0, 0.0, 0.0))
+        let from = l.pixel(c, solve(car, tall(), s).hip)
+        let moved = drag(car, tall(), s, c, PART_SEAT, 12.0, -4.0)
+        let to = l.pixel(c, solve(car, tall(), moved).hip)
+        assert near(to.x - from.x, 12.0, 1.5) && near(to.y - from.y, -4.0, 1.5)
+    }
+}
+
+test "a drag cannot leave the lever's travel" {
+    let car = car_at(0)
+    for part in 1..9 {
+        let s = drag(car, tall(), stock(car), view_from(-90.0), part, 100000.0, -100000.0)
+        assert s.track >= 0.0 && s.track <= car.track && s.lift >= 0.0 && s.lift <= car.lift
+        assert s.reach >= 0.0 && s.reach <= car.reach && s.rake >= 0.0 && s.rake <= car.rake
+        assert s.recline >= RECLINE_MIN && s.recline <= RECLINE_MAX
+    }
+}
+
+test "the matrix and the pixel mapping agree" {
+    let c = view_from(-60.0)
+    let l = lens(c, v3(0.0, 0.0, 0.0))
+    let m = l.matrix()
+    let p = v3(-843.0, 250.0, -361.0)
+    let q = p.scale(0.001)
+    let x = m[0] * q.x + m[4] * q.y + m[8] * q.z + m[12]
+    let y = m[1] * q.x + m[5] * q.y + m[9] * q.z + m[13]
+    let w = m[3] * q.x + m[7] * q.y + m[11] * q.z + m[15]
+    let s = l.pixel(c, p)
+    assert near((x / w + 1.0) * 600.0, s.x, 0.01) && near((1.0 - y / w) * 400.0, s.y, 0.01)
+}
+
+test "pointing at each part finds it" {
+    let car = car_at(0)
+    let s = stock(car)
+    let p = solve(car, tall(), s)
+    let l = lens(view_from(-90.0), p.eye)
+    let up = p.neck.sub(p.hip).unit()
+    for (part, at) in [
+        (PART_WHEEL, p.wheel.at(0.0, 175.0, 0.0)), (PART_SEAT, p.hip.add(v3(180.0, -100.0, 0.0))),
+        (PART_BACK, p.hip.add(up.scale(350.0))), (PART_KNOB, v3(p.hip.x - 135.0, p.hip.y - 95.0, p.hip.z - 262.0)),
+        (PART_PUMP, v3(p.hip.x + 110.0, p.hip.y - 175.0, p.hip.z - 262.0)),
+    ] {
+        assert part_under(car, s, p, l.eye, at.sub(l.eye).unit(), 2.0) == part
+    }
+    assert part_under(car, s, p, l.eye, v3(0.0, 1.0, 0.0), 2.0) == 0
+}
+
+test "damaged files are refused, not trusted" {
+    let empty: [u8; 4] = [1, 2, 3, 4]
+    let a = try read_model(empty)
+    assert a.is_err()
+    let lying: [u8; 32] = [0x67, 0x6C, 0x54, 0x46, 2, 0, 0, 0, 32, 0, 0, 0, 255, 255, 0, 0, 0x4A, 0x53, 0x4F, 0x4E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let b = try read_model(lying)
+    assert b.is_err()
+    let sky = try read_sky(empty)
+    assert sky.is_err()
+}
+
+test "a report names the limit and what to do about it" {
+    let car = car_at(0)
+    let r = report(car, tall(), Setup { sunroof: 1.0, ..stock(car) }, false)
+    assert r.level == 2 && r.findings.len() == CHECKS && r.limit == "Head to roof"
+    assert r.summary.contains("Head to roof is the main limit. The sunroof frame")
+}
+
+priv fn tall_score(car: Car, s: Setup) -> u64 { report(car, tall(), best_setup(car, tall(), s), false).score }
+
+test "a glass roof takes the XC40 below the smaller Adam for a tall driver" {
+    // A 203 cm owner of an Adam found the XC40 no roomier. Volvo's own figures say why.
+    let adam = car_at(11)
+    let volvo = car_at(13)
+    let plain = tall_score(adam, stock(adam))
+    let steel = tall_score(volvo, stock(volvo))
+    let glass = tall_score(volvo, Setup { sunroof: 1.0, ..stock(volvo) })
+    assert glass < plain && plain <= steel + 5 && steel <= plain + 5
+}

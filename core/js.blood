@@ -1,0 +1,148 @@
+namespace cartan
+
+/// The browser, called directly. `host.js` explains how a symbol names its call. Handles are small
+/// integers; 0 is null and 1 is the global object.
+pub extern service Js {
+    fn drop(h: u32) = "js_drop";
+    fn frame() = "js_frame";
+    fn after(ms: u32, id: u32) = "js_after";
+    fn listen(target: u32, event: [u8], id: u32) = "js_listen";
+    fn fetch(url: [u8], id: u32) = "js_fetch";
+
+    fn document(o: u32) -> u32 = "js_a_document";
+    fn body(o: u32) -> u32 = "js_a_body";
+    fn root(o: u32) -> u32 = "js_a_documentElement";
+    fn location(o: u32) -> u32 = "js_a_location";
+    fn history(o: u32) -> u32 = "js_a_history";
+    fn storage(o: u32) -> u32 = "js_a_localStorage";
+    fn navigator(o: u32) -> u32 = "js_a_navigator";
+    fn clipboard(o: u32) -> u32 = "js_a_clipboard";
+    fn style(o: u32) -> u32 = "js_a_style";
+    fn class_list(o: u32) -> u32 = "js_a_classList";
+    fn target(o: u32) -> u32 = "js_a_target";
+    fn active(o: u32) -> u32 = "js_a_activeElement";
+    fn by_id(o: u32, id: [u8]) -> u32 = "js_h_getElementById_s";
+    fn closest(o: u32, css: [u8]) -> u32 = "js_h_closest_s";
+    fn query(o: u32, css: [u8]) -> u32 = "js_h_querySelector_s";
+    fn media(o: u32, css: [u8]) -> u32 = "js_h_matchMedia_s";
+    fn matches(o: u32) -> u32 = "js_g_matches";
+    fn attribute(o: u32, name: [u8], mut out: [u8]) -> u32 = "js_t_getAttribute_s";
+    fn set_attribute(o: u32, name: [u8], value: [u8]) = "js_c_setAttribute_ss";
+    fn toggle(o: u32, name: [u8], on: u32) = "js_c_toggle_sn";
+    fn toggle_hidden(o: u32, name: [u8], on: u32) = "js_c_toggleAttribute_sn";
+    fn set_property(o: u32, name: [u8], value: [u8]) = "js_c_setProperty_ss";
+    fn set_html(o: u32, html: [u8]) = "js_p_innerHTML_s";
+    fn set_text(o: u32, text: [u8]) = "js_p_textContent_s";
+    fn set_value(o: u32, value: f64) = "js_p_value_n";
+    fn set_min(o: u32, value: f64) = "js_p_min_n";
+    fn set_max(o: u32, value: f64) = "js_p_max_n";
+    fn set_disabled(o: u32, on: u32) = "js_p_disabled_n";
+    fn set_width(o: u32, value: u32) = "js_p_width_n";
+    fn set_scroll(o: u32, value: f64) = "js_p_scrollLeft_n";
+    fn offset_left(o: u32) -> f64 = "js_g_offsetLeft";
+    fn set_height(o: u32, value: u32) = "js_p_height_n";
+    fn focus(o: u32) = "js_c_focus_";
+    fn capture(o: u32, id: u32) = "js_c_setPointerCapture_n";
+    fn prevent(o: u32) = "js_c_preventDefault_";
+    fn replace_state(o: u32, title: [u8], url: [u8]) = "js_c_replaceState_zss";
+    fn write_text(o: u32, text: [u8]) -> u32 = "js_h_writeText_s";
+    fn watch(promise: u32, ok: u32, error: u32) = "js_watch";
+    fn fonts(o: u32) -> u32 = "js_a_fonts";
+    fn ready(o: u32) -> u32 = "js_a_ready";
+    fn create(o: u32, tag: [u8]) -> u32 = "js_h_createElement_s";
+    fn show_modal(o: u32) = "js_c_showModal_";
+    fn close(o: u32) = "js_c_close_";
+    fn click(o: u32) = "js_c_click_";
+    fn image_url(o: u32) -> u32 = "js_h_toDataURL_";
+    fn set_href(o: u32, url: u32) = "js_p_href_o";
+    fn draw_image(o: u32, source: u32, x: f64, y: f64) = "js_c_drawImage_onn";
+    fn ink(o: u32, color: [u8]) = "js_p_fillStyle_s";
+    fn font(o: u32, font: [u8]) = "js_p_font_s";
+    fn block(o: u32, x: f64, y: f64, w: f64, h: f64) = "js_c_fillRect_nnnn";
+    fn label(o: u32, text: [u8], x: f64, y: f64, width: f64) = "js_c_fillText_snnn";
+    fn item(o: u32, key: [u8], mut out: [u8]) -> u32 = "js_t_getItem_s";
+    fn set_item(o: u32, key: [u8], value: [u8]) = "js_c_setItem_ss";
+    fn read_value(o: u32, mut out: [u8]) -> u32 = "js_r_value";
+    fn read_search(o: u32, mut out: [u8]) -> u32 = "js_r_search";
+    fn read_href(o: u32, mut out: [u8]) -> u32 = "js_r_href";
+    fn read_key(o: u32, mut out: [u8]) -> u32 = "js_r_key";
+    fn read_tag(o: u32, mut out: [u8]) -> u32 = "js_r_tagName";
+    fn number(o: u32) -> f64 = "js_g_valueAsNumber";
+    fn client_width(o: u32) -> f64 = "js_g_clientWidth";
+    fn client_height(o: u32) -> f64 = "js_g_clientHeight";
+    fn pixel_ratio(o: u32) -> f64 = "js_g_devicePixelRatio";
+    fn offset_x(o: u32) -> f64 = "js_g_offsetX";
+    fn offset_y(o: u32) -> f64 = "js_g_offsetY";
+    fn delta_y(o: u32) -> f64 = "js_g_deltaY";
+    fn pointer(o: u32) -> u32 = "js_g_pointerId";
+    fn button(o: u32) -> u32 = "js_g_button";
+    fn ctrl(o: u32) -> u32 = "js_g_ctrlKey";
+    fn meta(o: u32) -> u32 = "js_g_metaKey";
+
+    fn context(o: u32, kind: [u8]) -> u32 = "js_h_getContext_s";
+    fn extension(gl: u32, name: [u8]) -> u32 = "js_h_getExtension_s";
+    fn create_shader(gl: u32, kind: u32) -> u32 = "js_h_createShader_n";
+    fn shader_source(gl: u32, shader: u32, text: [u8]) = "js_c_shaderSource_os";
+    fn compile(gl: u32, shader: u32) = "js_c_compileShader_o";
+    fn shader_log(gl: u32, shader: u32, mut out: [u8]) -> u32 = "js_t_getShaderInfoLog_o";
+    fn create_program(gl: u32) -> u32 = "js_h_createProgram_";
+    fn attach(gl: u32, program: u32, shader: u32) = "js_c_attachShader_oo";
+    fn link(gl: u32, program: u32) = "js_c_linkProgram_o";
+    fn program_log(gl: u32, program: u32, mut out: [u8]) -> u32 = "js_t_getProgramInfoLog_o";
+    fn use_program(gl: u32, program: u32) = "js_c_useProgram_o";
+    fn uniform(gl: u32, program: u32, name: [u8]) -> u32 = "js_h_getUniformLocation_os";
+    fn u1i(gl: u32, at: u32, v: i32) = "js_c_uniform1i_on";
+    fn u1f(gl: u32, at: u32, v: f64) = "js_c_uniform1f_on";
+    fn u3f(gl: u32, at: u32, x: f64, y: f64, z: f64) = "js_c_uniform3f_onnn";
+    fn u4f(gl: u32, at: u32, x: f64, y: f64, z: f64, w: f64) = "js_c_uniform4f_onnnn";
+    fn u3fv(gl: u32, at: u32, v: [f32]) = "js_c_uniform3fv_of";
+    fn mat4(gl: u32, at: u32, transpose: u32, v: [f32]) = "js_c_uniformMatrix4fv_onf";
+    fn create_buffer(gl: u32) -> u32 = "js_h_createBuffer_";
+    fn bind_buffer(gl: u32, kind: u32, buffer: u32) = "js_c_bindBuffer_no";
+    fn vertex_data(gl: u32, kind: u32, data: [f32], usage: u32) = "js_c_bufferData_nfn";
+    fn index_data(gl: u32, kind: u32, data: [u32], usage: u32) = "js_c_bufferData_nun";
+    fn create_vao(gl: u32) -> u32 = "js_h_createVertexArray_";
+    fn bind_vao(gl: u32, vao: u32) = "js_c_bindVertexArray_o";
+    fn attribute_on(gl: u32, i: u32) = "js_c_enableVertexAttribArray_n";
+    fn attribute_at(gl: u32, i: u32, size: u32, kind: u32, norm: u32, stride: u32, offset: u32) = "js_c_vertexAttribPointer_nnnnnn";
+    fn draw_elements(gl: u32, mode: u32, count: u32, kind: u32, offset: u32) = "js_c_drawElements_nnnn";
+    fn draw_arrays(gl: u32, mode: u32, first: u32, count: u32) = "js_c_drawArrays_nnn";
+    fn create_texture(gl: u32) -> u32 = "js_h_createTexture_";
+    fn bind_texture(gl: u32, kind: u32, texture: u32) = "js_c_bindTexture_no";
+    fn active_texture(gl: u32, unit: u32) = "js_c_activeTexture_n";
+    fn texture_bytes(gl: u32, kind: u32, level: u32, format: u32, w: u32, h: u32, border: u32, src: u32, unit: u32, data: [u8]) = "js_c_texImage2D_nnnnnnnnb";
+    fn texture_floats(gl: u32, kind: u32, level: u32, format: u32, w: u32, h: u32, border: u32, src: u32, unit: u32, data: [f32]) = "js_c_texImage2D_nnnnnnnnf";
+    fn texture_store(gl: u32, kind: u32, levels: u32, format: u32, w: u32, h: u32) = "js_c_texStorage2D_nnnnn";
+    fn texture_set(gl: u32, kind: u32, name: u32, value: u32) = "js_c_texParameteri_nnn";
+    fn mipmaps(gl: u32, kind: u32) = "js_c_generateMipmap_n";
+    fn delete_texture(gl: u32, texture: u32) = "js_c_deleteTexture_o";
+    fn create_target(gl: u32) -> u32 = "js_h_createFramebuffer_";
+    fn bind_target(gl: u32, kind: u32, target: u32) = "js_c_bindFramebuffer_no";
+    fn target_texture(gl: u32, kind: u32, slot: u32, tex_kind: u32, texture: u32, level: u32) = "js_c_framebufferTexture2D_nnnon";
+    fn create_store(gl: u32) -> u32 = "js_h_createRenderbuffer_";
+    fn bind_store(gl: u32, kind: u32, store: u32) = "js_c_bindRenderbuffer_no";
+    fn store_samples(gl: u32, kind: u32, samples: u32, format: u32, w: u32, h: u32) = "js_c_renderbufferStorageMultisample_nnnnn";
+    fn target_store(gl: u32, kind: u32, slot: u32, store_kind: u32, store: u32) = "js_c_framebufferRenderbuffer_nnno";
+    fn delete_store(gl: u32, store: u32) = "js_c_deleteRenderbuffer_o";
+    fn blit(gl: u32, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, mask: u32, filter: u32) = "js_c_blitFramebuffer_nnnnnnnnnn";
+    fn viewport(gl: u32, x: u32, y: u32, w: u32, h: u32) = "js_c_viewport_nnnn";
+    fn clear_color(gl: u32, r: f64, g: f64, b: f64, a: f64) = "js_c_clearColor_nnnn";
+    fn clear(gl: u32, mask: u32) = "js_c_clear_n";
+    fn enable(gl: u32, cap: u32) = "js_c_enable_n";
+    fn disable(gl: u32, cap: u32) = "js_c_disable_n";
+    fn blend(gl: u32, a: u32, b: u32) = "js_c_blendFunc_nn";
+    fn depth_mask(gl: u32, on: u32) = "js_c_depthMask_n";
+    fn offset(gl: u32, a: f64, b: f64) = "js_c_polygonOffset_nn";
+}
+
+/// Runs a call that fills a buffer with text and returns its length.
+pub fn taken(buffer: [u8], n: u32) -> str {
+    std.text.from_utf8_lossy(buffer[0..n.to_u64()])
+}
+
+pub fn element(id: str) -> u32 needs { Js } {
+    let document = Js.document(1)
+    let found = Js.by_id(document, id)
+    Js.drop(document)
+    found
+}
